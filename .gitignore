@@ -1,0 +1,26 @@
+# Segredos
+.env
+.env.*
+!.env.example
+
+# Dados financeiros reais (banco, WAL e backups): nunca versionar
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.xlsx
+*.csv
+*.ofx
+
+# O que é só deste computador: notas, correções e protótipos com dados do usuário
+*.local
+*.local.*
+
+# Gerados
+node_modules/
+dist/
+playwright-report/
+test-results/
+.claude/worktrees/
+*.log

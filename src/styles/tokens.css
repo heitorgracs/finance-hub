@@ -1,0 +1,241 @@
+/* ============================================================================
+ * Finance Hub: design tokens
+ * Plain ground, large type, hairlines instead of boxes. Colour only ever says
+ * what kind of money something is: in, spent, saved, invested.
+ * ========================================================================== */
+
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg-canvas: #141414;
+  --bg-chrome: #141414;
+  --bg-surface: #1a1a1a;
+  --bg-elevated: #262625;
+  --bg-subtle: #1c1c1b;
+  --bg-overlay: rgba(0, 0, 0, 0.62);
+
+  --border-subtle: #2e2e2d;
+  --border-default: #3a3a38;
+  --border-strong: #5c5c59;
+
+  --text-primary: #f3f3f1;
+  --text-secondary: #a9a9a5;
+  --text-tertiary: #8c8c87;
+  --text-inverse: #141414;
+
+  /* Actions and selection use the ink itself */
+  --accent: #f3f3f1;
+  --accent-hover: #ffffff;
+  --accent-soft: #2a2a29;
+  --accent-border: #5c5c59;
+  --accent-text: #141414;
+
+  /* Kinds of money */
+  --semantic-income: #1fa37c;
+  --semantic-income-soft: rgba(31, 163, 124, 0.16);
+  --semantic-expense: #e8683a;
+  --semantic-expense-light: #f2a27f;
+  --semantic-expense-soft: rgba(232, 104, 58, 0.16);
+  --semantic-save: #9385f0;
+  --semantic-save-soft: rgba(147, 133, 240, 0.18);
+  --semantic-invest: #d95a9b;
+  --semantic-invest-soft: rgba(217, 90, 155, 0.17);
+  --semantic-warning: #d9a62e;
+  --semantic-warning-soft: rgba(217, 166, 46, 0.15);
+  --semantic-info: #a9a9a5;
+  --semantic-info-soft: #262625;
+  --flow-other: #85857f;
+
+  --bucket-fixed: #3b82f6;
+  --bucket-comfort: #ec4899;
+  --bucket-goals: #a855f7;
+  --bucket-pleasures: #f97316;
+  --bucket-knowledge: #eab308;
+  --bucket-freedom: #6366f1;
+
+  --shadow-card: none;
+  --shadow-elevated: 0 24px 60px rgba(0, 0, 0, 0.5);
+  --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --focus-ring: 0 0 0 2px var(--bg-canvas), 0 0 0 4px var(--text-primary);
+
+  --scrollbar-thumb: #3a3a38;
+  --scrollbar-thumb-hover: #5c5c59;
+
+  --font-sans: 'Hanken Grotesk', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  /* Figures use the same face, with tabular digits */
+  --font-mono: var(--font-sans);
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-pill: 9999px;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+
+  --bg-canvas: #ffffff;
+  --bg-chrome: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-elevated: #efefec;
+  --bg-subtle: #f6f6f4;
+  --bg-overlay: rgba(20, 20, 20, 0.38);
+
+  --border-subtle: #e2e2df;
+  --border-default: #d2d2ce;
+  --border-strong: #8b8b86;
+
+  --text-primary: #141414;
+  --text-secondary: #5a5a57;
+  --text-tertiary: #72726e;
+  --text-inverse: #ffffff;
+
+  --accent: #141414;
+  --accent-hover: #333331;
+  --accent-soft: #efefec;
+  --accent-border: #8b8b86;
+  --accent-text: #ffffff;
+
+  --semantic-income: #0a7d63;
+  --semantic-income-soft: rgba(10, 125, 99, 0.12);
+  --semantic-expense: #d24a14;
+  --semantic-expense-light: #e58d66;
+  --semantic-expense-soft: rgba(210, 74, 20, 0.11);
+  --semantic-save: #6b4fe0;
+  --semantic-save-soft: rgba(107, 79, 224, 0.12);
+  --semantic-invest: #c2317f;
+  --semantic-invest-soft: rgba(194, 49, 127, 0.11);
+  --semantic-warning: #93650a;
+  --semantic-warning-soft: rgba(147, 101, 10, 0.12);
+  --semantic-info: #5a5a57;
+  --semantic-info-soft: #efefec;
+  --flow-other: #8b8b86;
+
+  --shadow-elevated: 0 24px 60px rgba(20, 20, 20, 0.16);
+  --shadow-popover: 0 12px 32px rgba(20, 20, 20, 0.12);
+
+  --scrollbar-thumb: #d2d2ce;
+  --scrollbar-thumb-hover: #8b8b86;
+}
+
+/* Numeric Alignment Utilities */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1, 'lnum' 1;
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1, 'lnum' 1;
+  letter-spacing: -0.01em;
+}
+
+.fh-input {
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+
+.fh-input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.fh-input:hover {
+  border-color: var(--border-strong);
+}
+
+.fh-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* Accessible Focus Rings */
+.fh-focus-ring:focus-visible,
+button:focus-visible,
+a:focus-visible,
+select:focus-visible,
+input:focus-visible,
+textarea:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* Subtle Custom Scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+/* Bars that grow, shrink or move with the data. Same pace as PACE.change in hooks/useTweened.ts. */
+:root {
+  --pace-change: 1200ms;
+}
+
+.fh-grow {
+  transition:
+    height var(--pace-change) cubic-bezier(0.37, 0, 0.63, 1),
+    width var(--pace-change) cubic-bezier(0.37, 0, 0.63, 1),
+    left var(--pace-change) cubic-bezier(0.37, 0, 0.63, 1),
+    opacity 260ms ease;
+}
+
+/* A line that draws itself from its first point */
+.fh-draw {
+  stroke-dasharray: 1;
+  animation: fh-draw var(--pace-change) cubic-bezier(0.37, 0, 0.63, 1);
+}
+@keyframes fh-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+
+/* A column of the month timeline: it can grow up or down from its line */
+.fh-column {
+  transition:
+    height var(--pace-change) cubic-bezier(0.37, 0, 0.63, 1),
+    top var(--pace-change) cubic-bezier(0.37, 0, 0.63, 1),
+    background-color 260ms ease,
+    border-color 260ms ease;
+}
+.fh-timeline {
+  scrollbar-width: none;
+  mask-image: linear-gradient(to right, transparent, #000 14px calc(100% - 14px), transparent);
+}
+.fh-timeline::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fh-column,
+  .fh-grow {
+    transition: none;
+  }
+  .fh-draw {
+    animation: none;
+  }
+}
