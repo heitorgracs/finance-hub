@@ -127,8 +127,30 @@ O [manual de utilização](manual/README.md) explica cada tela, com imagens, uma
 
 - **Onde ficam:** em `data/finance-hub.db`, só no seu computador. O app só responde a este computador.
 - **Backup:** `npm run backup` guarda uma cópia em `data/backups/`. Para voltar a ela, feche o app e use `npm run backup:restore -- <arquivo.db>`.
-- **Atualizar o app:** baixe a versão nova e traga a pasta `data/` e o arquivo `.env` da antiga.
 - **O que sai do computador:** só os pedidos à Pluggy, à Binance, ao Banco Central e ao Yahoo Finance, que informam CDI, Ibovespa e cotações.
+
+## Atualizar o app
+
+Antes de começar, guarde uma cópia dos seus dados com `npm run backup` e feche o app com `Ctrl + C` no terminal dele.
+
+**Se você baixou com o Git**, abra um terminal na pasta do app e rode:
+
+```
+git pull
+npm install
+npm start
+```
+
+O `git pull` não mexe na pasta `data/`, com os seus dados, nem no `.env`, com as suas chaves.
+
+**Se você baixou o ZIP:**
+
+1. No GitHub, baixe a versão nova em **Code › Download ZIP** e extraia em outra pasta.
+2. Copie a pasta `data/` e o arquivo `.env` da pasta antiga para a nova.
+3. Abra um terminal na pasta nova e rode `npm install` e `npm start`.
+4. Confira se os seus dados aparecem. Só então apague a pasta antiga.
+
+Se a tela continuar igual, recarregue a página com `F5`.
 
 ## Se algo der errado
 
