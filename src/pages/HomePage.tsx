@@ -3,7 +3,6 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { DayStrip } from '../components/home/DayStrip';
 import { FLOW_COLORS, FlowFigure, GROUP_COLORS, flowKey, formatShare, getNodeColor, linkKey, newsKey, presenceKey } from '../components/home/FlowFigure';
 import { GrowthLine } from '../components/home/GrowthLine';
-import { requestSettingsTab } from '../components/settings/tabRequest';
 import { TipContent, useHoverTip, type Point, type TipRow } from '../components/ui/HoverTip';
 import { Fact, FactRow, Headline, InlineFigure, Lead, PAGE_HEADLINE, Phrases } from '../components/ui/PageHeader';
 import {
@@ -16,13 +15,10 @@ import {
   getPendingTransactions,
   shiftMonth,
 } from '../domain/calculations';
-import { runRecentAudit } from '../domain/auditEngine';
 import { LeftoverPlacesTip, LeftoverWindow, listAccountChanges } from '../components/accounts/LeftoverWindow';
 import { getOutsideIncome } from '../domain/outsideIncome';
 import { getAccountName } from '../components/ui/accountName';
 import { getLeftoverPlaces } from '../domain/leftoverPlaces';
-import { countSuggested, getTagSuggestions } from '../domain/bankCategories';
-import { getCofrinhosToReview, getCofrinhoSuccessions } from '../domain/cofrinhos';
 import { todayIso } from '../domain/localDate';
 import {
   getFlowLastDay,
@@ -578,11 +574,6 @@ export function HomePage() {
               );
             })}
           </Lead>
-          <PendingReviews />
-          <SetupToFinish />
-            <TagsToSuggest />
-          <CofrinhosToReview />
-          <AuditWarning />
         </div>
       </section>
       <LeftoverWindow
@@ -710,31 +701,6 @@ export function HomePage() {
   );
 }
 
-/** Only there when the numbers above cannot be trusted as they are. */
-function AuditWarning() {
-  const { state, setActiveRoute } = useFinance();
-  const { bind, hide } = useHoverTip();
-  const failed = useMemo(() => runRecentAudit(state).checks.filter((c) => c.status === 'FAIL'), [state]);
-  if (failed.length === 0) return null;
-  return (
-    <button
-      type="button"
-      data-testid="home-audit-warning" data-ref="INI-06"
-      className="mt-3 min-h-8 text-left text-sm text-[var(--semantic-expense)] underline underline-offset-4"
-      onClick={() => {
-        hide();
-        requestSettingsTab('preferencias');
-        setActiveRoute('settings');
-      }}
-      {...bind(
-        <TipContent title={failed.map((c) => c.title).join(', ')} action="Clique para ver a conferência das contas." />
-      )}
-    >
-      {failed.length === 1 ? 'Uma conferência das contas não fecha.' : `${failed.length} conferências das contas não fecham.`}
-    </button>
-  );
-}
-
 /** A month that has not arrived: only what is already known of it. */
 function FutureText() {
   const { state, selectedMonth, privacyMode: masked } = useFinance();
@@ -753,82 +719,6 @@ function FutureText() {
         : 'Nenhuma compra no cartão vence nele por enquanto.'}
       {forecast >= 0.01 && ` Os cofrinhos devem render cerca de ${formatBRL(forecast, { masked })}.`}
     </>
-  );
-}
-
-function PendingReviews() {
-  const { state, navigateToTransactions } = useFinance();
-  const count = useMemo(() => getPendingTransactions(state).length, [state]);
-  if (count === 0) return null;
-  return (
-    <button
-      type="button"
-      data-ref="INI-07"
-      onClick={() => navigateToTransactions({ needsReview: true })}
-      className="mt-3 min-h-8 text-left text-sm text-[var(--text-secondary)] underline decoration-dotted underline-offset-4 hover:text-[var(--text-primary)]"
-    >
-      {count === 1 ? '1 lançamento espera' : `${count} lançamentos esperam`} a sua confirmação.
-    </button>
-  );
-}
-
-/** From here on, spending without a tag leaves the diagram with nothing to tell. */
-const MANY_WITHOUT_TAG = 10;
-
-function SetupToFinish() {
-  const { state, setSetupStatus } = useFinance();
-  if (state.setup !== 'LATER') return null;
-  return (
-    <button
-      type="button"
-      data-ref="INI-10"
-      data-testid="setup-resume"
-      onClick={() => setSetupStatus('PENDING')}
-      className="mt-3 block min-h-8 text-left text-sm text-[var(--text-secondary)] underline decoration-dotted underline-offset-4 hover:text-[var(--text-primary)]"
-    >
-      Falta conferir as sugestões de tags, contas fixas e limites.
-    </button>
-  );
-}
-
-function TagsToSuggest() {
-  const { state, navigateToTransactions } = useFinance();
-  const count = useMemo(() => countSuggested(getTagSuggestions(state)), [state]);
-  // The setup already asks about them
-  if (count < MANY_WITHOUT_TAG || state.setup === 'LATER') return null;
-  return (
-    <button
-      type="button"
-      data-ref="INI-09"
-      data-testid="tags-to-suggest"
-      onClick={() => navigateToTransactions({})}
-      className="mt-3 block min-h-8 text-left text-sm text-[var(--text-secondary)] underline decoration-dotted underline-offset-4 hover:text-[var(--text-primary)]"
-    >
-      {count} gastos sem tag têm a categoria do banco.
-    </button>
-  );
-}
-
-function CofrinhosToReview() {
-  const { state, setActiveRoute } = useFinance();
-  const waiting = useMemo(() => getCofrinhosToReview(state), [state]);
-  const succession = useMemo(() => getCofrinhoSuccessions(state)[0], [state]);
-  if (waiting.length === 0) return null;
-  const nameOf = (id: string) => state.cofrinhos?.find((c) => c.id === id)?.name;
-  return (
-    <button
-      type="button"
-      data-ref="INI-08"
-      data-testid="cofrinhos-to-review"
-      onClick={() => setActiveRoute('yields')}
-      className="mt-3 block min-h-8 text-left text-sm text-[var(--text-secondary)] underline decoration-dotted underline-offset-4 hover:text-[var(--text-primary)]"
-    >
-      {succession
-        ? `${nameOf(succession.oldId)} parece ter virado ${nameOf(succession.newId)}. Confira.`
-        : waiting.length === 1
-          ? `${waiting[0].name} espera a sua conferência.`
-          : `${waiting.length} cofrinhos esperam a sua conferência.`}
-    </button>
   );
 }
 

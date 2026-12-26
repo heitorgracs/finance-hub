@@ -21,6 +21,7 @@ export const GUIDE: Record<RouteId, GuideStep[]> = {
     { refs: ['INI-03'], title: 'O caminho do dinheiro', text: 'À esquerda, o que entrou. À direita, para onde foi. Quanto mais grossa a faixa, maior o valor.' },
     { refs: ['INI-04'], title: 'Dia a dia', text: 'Cada barra é o gasto de um dia. Clique em uma para ver o mês até aquele dia, com o que entrou de novo aceso.' },
     { refs: ['INI-05'], title: 'Como você está hoje', text: 'Patrimônio, próxima fatura, gasto por dia e quantos meses os cofrinhos pagam. A comparação é com 30 dias atrás.' },
+    { refs: ['GER-04.d'], title: 'O que espera você', text: 'O anel fica vermelho quando há algo para resolver e verde quando está tudo em dia. O clique mostra a lista.' },
     { refs: ['GER-04.a'], title: 'Buscar dados novos', text: 'Este botão lê os bancos de novo. O número ao lado mostra quantas novidades chegaram.' },
   ],
   budget: [

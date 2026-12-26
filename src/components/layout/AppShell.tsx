@@ -1,6 +1,7 @@
 import React, { useCallback, useLayoutEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
-import { Eye, EyeOff, CircleHelp, Moon, RefreshCw, Sun } from 'lucide-react';
+import { ChevronRight, CircleCheck, Eye, EyeOff, CircleHelp, Moon, RefreshCw, Sun } from 'lucide-react';
+import { getPendingTasks, getPendingTitle, type PendingId } from '../../domain/stories/pending';
 import type { RouteId } from '../../domain/types';
 import { useKeyboardNavigation } from '../../hooks/useKeyboardNavigation';
 import { OfflineBanner, OfflineScreen } from './OfflineNotice';
@@ -9,7 +10,8 @@ import { DemoBanner, Welcome } from './Welcome';
 import { isDemoSession } from '../../data/demoSession';
 import { useFinance } from '../../store/FinanceContext';
 import { cn, formatSyncTimestampBR } from '../../utils/format';
-import { DropdownMenu, ToastStack } from '../ui/DataTableControls';
+import { requestSettingsTab } from '../settings/tabRequest';
+import { DropdownMenu, ToastStack, type DropdownMenuItem } from '../ui/DataTableControls';
 import { Logo } from '../ui/Logo';
 import { TipContent, useHoverTip } from '../ui/HoverTip';
 import { SetupFlow } from '../setup/SetupFlow';
@@ -94,6 +96,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     canResetDemo,
     offlineCopy,
     setSetupStatus,
+    navigateToTransactions,
   } = useFinance();
 
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -101,7 +104,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [guideOpen, setGuideOpen] = useState(false);
   const [hoveredSection, setHoveredSection] = useState<string | null>(null);
   const closeGuide = useCallback(() => setGuideOpen(false), []);
-  const { bind } = useHoverTip();
+  const { bind, hide } = useHoverTip();
 
   const latestSyncLabel = useMemo(() => {
     const timestamps = state.connections
@@ -148,6 +151,54 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     (state.setup === 'PENDING' || state.setup === 'REVIEW') &&
     ['home', 'budget', 'transactions'].includes(activeRoute);
   const canGuide = isReady && !isWelcome && !isSetup && (!offlineCopy || offlineCopy.exists);
+
+  const pending = useMemo(() => getPendingTasks(state), [state]);
+  const canAnswer = isReady && !isWelcome && !offlineCopy;
+  const pendingTitle = getPendingTitle(pending.length);
+  const toSettings = () => {
+    requestSettingsTab('preferencias');
+    setActiveRoute('settings');
+  };
+  const solve: Record<PendingId, () => void> = {
+    bank: toSettings,
+    audit: toSettings,
+    setup: () => {
+      setSetupStatus('PENDING');
+      setActiveRoute('home');
+    },
+    review: () => navigateToTransactions({ needsReview: true }),
+    cofrinhos: () => setActiveRoute('yields'),
+    recurrences: () => navigateToTransactions({ tab: 'recurrence' }),
+    tags: () => navigateToTransactions({}),
+  };
+  const pendingItem: DropdownMenuItem = {
+    code: 'GER-19',
+    ...(pending.length === 0
+      ? {
+          label: pendingTitle,
+          icon: <CircleCheck className="h-4 w-4 text-[var(--semantic-income)]" />,
+          isNote: true,
+          testId: 'pending-none',
+          onClick: () => undefined,
+        }
+      : {
+          label: pendingTitle,
+          icon: <span className="h-2 w-2 rounded-full bg-[var(--semantic-alert)]" />,
+          end: <ChevronRight className="h-4 w-4" />,
+          isStrong: true,
+          testId: 'pending-open',
+          onClick: () => undefined,
+          submenu: {
+            title: 'Pendências',
+            items: pending.map((task) => ({
+              label: task.label,
+              end: task.count ?? <ChevronRight className="h-4 w-4" />,
+              testId: `pending-${task.id}`,
+              onClick: solve[task.id],
+            })),
+          },
+        }),
+  };
 
   const highlighted = hoveredSection ?? section.label;
 
@@ -240,13 +291,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <RefreshCw
                 className={cn(
                   'h-[18px] w-[18px]',
-                  isSyncing && 'animate-spin',
-                  hasSyncError && 'text-[var(--semantic-warning)]'
+                  isSyncing && 'animate-spin'
                 )}
               />
-              {hasSyncError && (
-                <span className="hidden text-[var(--semantic-warning)] lg:inline">Reconectar</span>
-              )}
             </button>
             <UpdatesPanel />
 
@@ -288,25 +335,41 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
             <DropdownMenu
               align="right"
+              menuClassName="w-[276px]"
               trigger={
                 <button
                   type="button"
                   data-testid="profile-menu-btn" data-ref="GER-04.d"
-                  aria-label="Ajustes e perfil"
+                  aria-label={canAnswer ? `Ajustes e perfil. ${pendingTitle}` : 'Ajustes e perfil'}
+                  {...(canAnswer ? bind(<TipContent title={pendingTitle} />) : {})}
+                  onClick={hide}
                   className={cn(
-                    'ml-1 inline-flex h-9 w-9 items-center justify-center rounded-full text-xs font-semibold transition-colors',
+                    'relative ml-2 inline-flex h-9 w-9 items-center justify-center rounded-full text-xs font-semibold transition-colors',
                     section === SETTINGS_SECTION
                       ? 'bg-[var(--accent)] text-[var(--accent-text)]'
                       : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--accent)] hover:text-[var(--accent-text)]'
                   )}
                 >
+                  {canAnswer && (
+                    <span
+                      aria-hidden
+                      data-testid="pending-ring"
+                      data-pending={pending.length}
+                      className={cn(
+                        'pointer-events-none absolute -inset-[5px] rounded-full border-[2.5px] transition-colors duration-500',
+                        pending.length > 0 ? 'border-[var(--semantic-alert)]' : 'border-[var(--semantic-income)]'
+                      )}
+                    />
+                  )}
                   {initials}
                 </button>
               }
               items={[
-                ...SETTINGS_SECTION.pages.map((page) => ({
+                ...(canAnswer ? [pendingItem] : []),
+                ...SETTINGS_SECTION.pages.map((page, i) => ({
                   label: page.label,
                   onClick: () => setActiveRoute(page.id),
+                  dividerBefore: canAnswer && i === 0,
                 })),
                 ...(isReady && !offlineCopy && state.transactions.length > 0
                   ? [

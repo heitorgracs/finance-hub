@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
+  ChevronLeft,
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
@@ -200,23 +201,57 @@ export interface DropdownMenuItem {
   danger?: boolean;
   disabled?: boolean;
   dividerBefore?: boolean;
+  /** Only says something: no hover, no click. */
+  isNote?: boolean;
+  isStrong?: boolean;
+  end?: React.ReactNode;
+  code?: string;
+  testId?: string;
+  /** Opens in place of the menu, with a way back. */
+  submenu?: { title: string; items: DropdownMenuItem[] };
 }
+
+/** A submenu shows these first; the others open on request and scroll. */
+const SUBMENU_ROWS = 5;
 
 export interface DropdownMenuProps {
   trigger: React.ReactNode;
   items: DropdownMenuItem[];
   align?: 'left' | 'right';
   className?: string;
+  menuClassName?: string;
 }
 
 export function DropdownMenu({
   trigger,
-  items,
+  items: rootItems,
   align = 'right',
   className,
+  menuClassName,
 }: DropdownMenuProps) {
   const [open, setOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
+  const [isSubOpen, setIsSubOpen] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const submenu = isSubOpen ? rootItems.find((i) => i.submenu)?.submenu : undefined;
+  const hiddenCount = submenu && !showAll ? Math.max(0, submenu.items.length - SUBMENU_ROWS) : 0;
+  // Kept between renders: the position is measured again whenever the rows change
+  const items = useMemo<DropdownMenuItem[]>(() => submenu
+    ? [
+        {
+          label: submenu.title,
+          icon: <ChevronLeft className="h-4 w-4" />,
+          isStrong: true,
+          end: submenu.items.length,
+          testId: 'submenu-back',
+          onClick: () => setIsSubOpen(false),
+        },
+        ...submenu.items.slice(0, submenu.items.length - hiddenCount),
+        ...(hiddenCount > 0
+          ? [{ label: hiddenCount === 1 ? 'Ver mais 1' : `Ver as outras ${hiddenCount}`, testId: 'submenu-more', onClick: () => setShowAll(true) }]
+          : []),
+      ]
+    : rootItems, [submenu, hiddenCount, rootItems]);
   const [position, setPosition] = useState<{
     top?: number;
     bottom?: number;
@@ -234,6 +269,23 @@ export function DropdownMenu({
     );
     focusable?.focus();
   }, []);
+
+  /** Rows that only change what the menu shows keep it open. */
+  const choose = (item: DropdownMenuItem, idx: number) => {
+    const isMore = item.testId === 'submenu-more';
+    if (item.submenu || (submenu && (idx === 0 || isMore))) {
+      if (item.submenu) {
+        setShowAll(false);
+        setIsSubOpen(true);
+      } else item.onClick();
+      // Into the list: its first item. Back: the row it came from. More: the first one revealed
+      setHighlightedIndex(item.submenu ? 1 : isMore ? idx : rootItems.findIndex((i) => i.submenu));
+      return;
+    }
+    setOpen(false);
+    restoreTriggerFocus();
+    item.onClick();
+  };
 
   const updatePosition = useCallback(() => {
     const triggerEl = triggerRef.current;
@@ -277,7 +329,7 @@ export function DropdownMenu({
       if (items.length === 0) return -1;
       for (let step = 0; step < items.length; step += 1) {
         const idx = (start + delta * (step + 1) + items.length) % items.length;
-        if (!items[idx]?.disabled) return idx;
+        if (!items[idx]?.disabled && !items[idx]?.isNote) return idx;
       }
       return -1;
     };
@@ -305,11 +357,9 @@ export function DropdownMenu({
       } else if (event.key === 'Enter' || event.key === ' ') {
         if (highlightedIndex >= 0 && highlightedIndex < items.length) {
           const item = items[highlightedIndex];
-          if (item && !item.disabled) {
+          if (item && !item.disabled && !item.isNote) {
             event.preventDefault();
-            setOpen(false);
-            restoreTriggerFocus();
-            item.onClick();
+            choose(item, highlightedIndex);
           }
         }
       }
@@ -335,8 +385,8 @@ export function DropdownMenu({
           setOpen((prev) => {
             const next = !prev;
             if (next) {
-              const firstEnabled = items.findIndex((i) => !i.disabled);
-              setHighlightedIndex(firstEnabled);
+              setIsSubOpen(false);
+              setHighlightedIndex(rootItems.findIndex((i) => !i.disabled && !i.isNote));
             }
             return next;
           });
@@ -371,28 +421,57 @@ export function DropdownMenu({
                   bottom: position.bottom,
                   left: position.left,
                 }}
-                className="z-[85] min-w-[204px] max-w-[calc(100vw-16px)] rounded-[12px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-[var(--shadow-popover)]"
+                className={cn(
+                  'z-[85] min-w-[204px] max-w-[calc(100vw-16px)] rounded-[12px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-[var(--shadow-popover)]',
+                  menuClassName
+                )}
               >
+                <motion.div
+                  key={submenu ? 'submenu' : 'menu'}
+                  initial={prefersReduced || !submenu ? false : { opacity: 0, x: 10 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  transition={{ duration: 0.2, ease: EASE_OUT_EXPO }}
+                  className={cn(submenu && showAll && 'max-h-[min(340px,70vh)] overflow-y-auto')}
+                >
                 {items.map((item, idx) => {
                   const isHighlighted = idx === highlightedIndex;
+                  const hasDivider = submenu ? idx === 1 || item.testId === 'submenu-more' : item.dividerBefore;
+                  if (item.isNote) {
+                    return (
+                      <div
+                        key={`${item.label}-${idx}`}
+                        role="note"
+                        data-ref={item.code}
+                        data-testid={item.testId}
+                        className="flex items-center gap-2 px-2.5 py-2 text-sm text-[var(--text-secondary)]"
+                      >
+                        <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">{item.icon}</span>
+                        {item.label}
+                      </div>
+                    );
+                  }
                   return (
                     <React.Fragment key={`${item.label}-${idx}`}>
-                      {item.dividerBefore && (
+                      {hasDivider && (
                         <div className="my-1 border-t border-[var(--border-subtle)]" />
                       )}
                       <button
                         type="button"
                         role="menuitem"
+                        data-ref={item.code}
+                        data-testid={item.testId}
+                        aria-haspopup={item.submenu ? 'menu' : undefined}
                         disabled={item.disabled}
+                        ref={isHighlighted && showAll ? (el) => el?.scrollIntoView({ block: 'nearest' }) : undefined}
                         onMouseEnter={() => setHighlightedIndex(idx)}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setOpen(false);
-                          restoreTriggerFocus();
-                          item.onClick();
+                          choose(item, idx);
                         }}
                         className={cn(
                           'flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-sm transition-colors disabled:pointer-events-none disabled:opacity-40',
+                          item.isStrong && 'font-semibold',
+                          submenu && idx === 0 && showAll && 'sticky top-0 z-[1] bg-[var(--bg-surface)]',
                           item.danger
                             ? isHighlighted
                               ? 'bg-[var(--semantic-expense-soft)] text-[var(--semantic-expense)]'
@@ -407,11 +486,15 @@ export function DropdownMenu({
                             {item.icon}
                           </span>
                         )}
-                        <span className="truncate">{item.label}</span>
+                        <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                        {item.end !== undefined && (
+                          <span className="shrink-0 font-normal tabular-nums text-[var(--text-secondary)]">{item.end}</span>
+                        )}
                       </button>
                     </React.Fragment>
                   );
                 })}
+                </motion.div>
               </motion.div>
             )}
           </AnimatePresence>,

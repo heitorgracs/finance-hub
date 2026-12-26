@@ -3,7 +3,7 @@ import { motion } from 'motion/react';
 import { AllocationSettings } from '../components/settings/AllocationSettings';
 import { PreferenceSettings } from '../components/settings/PreferenceSettings';
 import { RuleSettings } from '../components/settings/RuleSettings';
-import { clearRequestedSettingsTab, getRequestedSettingsTab, type SettingsTab } from '../components/settings/tabRequest';
+import { SETTINGS_TAB_EVENT, clearRequestedSettingsTab, getRequestedSettingsTab, type SettingsTab } from '../components/settings/tabRequest';
 import { SPRING_SNAPPY } from '../components/ui/MotionPrimitives';
 import { PageHeader } from '../components/ui/PageHeader';
 import { getAllocationHeadline } from '../domain/stories/budget';
@@ -34,7 +34,18 @@ function getHeadline(tab: SettingsTab, state: FinanceState): string {
 export function SettingsPage() {
   const { state } = useFinance();
   const [tab, setTab] = useState<SettingsTab>(() => getRequestedSettingsTab() ?? 'metas');
-  useEffect(clearRequestedSettingsTab, []);
+  useEffect(() => {
+    clearRequestedSettingsTab();
+    const show = () => {
+      setTab((current) => getRequestedSettingsTab() ?? current);
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener(SETTINGS_TAB_EVENT, show);
+    return () => {
+      window.removeEventListener(SETTINGS_TAB_EVENT, show);
+      clearRequestedSettingsTab();
+    };
+  }, []);
 
   return (
     <div>

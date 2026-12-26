@@ -41,6 +41,7 @@
   --semantic-save-soft: rgba(147, 133, 240, 0.18);
   --semantic-invest: #d95a9b;
   --semantic-invest-soft: rgba(217, 90, 155, 0.17);
+  --semantic-alert: #f0443e;
   --semantic-warning: #d9a62e;
   --semantic-warning-soft: rgba(217, 166, 46, 0.15);
   --semantic-info: #a9a9a5;
@@ -107,6 +108,7 @@
   --semantic-save-soft: rgba(107, 79, 224, 0.12);
   --semantic-invest: #c2317f;
   --semantic-invest-soft: rgba(194, 49, 127, 0.11);
+  --semantic-alert: #c4161c;
   --semantic-warning: #93650a;
   --semantic-warning-soft: rgba(147, 101, 10, 0.12);
   --semantic-info: #5a5a57;

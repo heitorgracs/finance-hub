@@ -4,6 +4,42 @@ App de finanças pessoais que roda no seu computador. Ele junta contas, cartões
 
 Seus dados ficam em um banco local, na pasta `data/`. O app não tem servidor próprio nem cadastro.
 
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="manual/imagens/inicio-claro.png">
+  <img src="manual/imagens/inicio.png" alt="Início do Finance Hub: a frase do mês e um diagrama com o caminho do dinheiro">
+</picture>
+
+*As imagens são da demonstração do app, com dados inventados.*
+
+[O que ele faz](#o-que-ele-faz) · [Começar](#começar) · [Conectar seus bancos](#conectar-seus-bancos) · [Manual de utilização](manual/README.md)
+
+## O que ele faz
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="manual/imagens/orcamento.png" alt="Orçamento, com uma barra para cada balde"><br>
+      <b>Orçamento.</b> Quanto ainda cabe no mês, em cada parte da sua renda.
+    </td>
+    <td width="50%" valign="top">
+      <img src="manual/imagens/transacoes.png" alt="Lista de transações por dia"><br>
+      <b>Transações.</b> Todos os bancos em uma lista só, com busca, filtros e regras que classificam sozinhas.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <img src="manual/imagens/faturas.png" alt="Faturas mês a mês"><br>
+      <b>Faturas.</b> O que vence agora e as parcelas que já estão nos próximos meses.
+    </td>
+    <td valign="top">
+      <img src="manual/imagens/investimentos.png" alt="Investimentos, com o valor de cada ativo"><br>
+      <b>Investimentos.</b> Quanto cada ativo vale, quanto você pagou e os dividendos recebidos.
+    </td>
+  </tr>
+</table>
+
+O app também acompanha contas que se repetem, cofrinhos, rendimentos e dívidas. O [manual](manual/README.md) mostra cada tela.
+
 ## Começar
 
 Você precisa do [Node.js](https://nodejs.org) 24 ou mais novo.
@@ -85,6 +121,8 @@ Baixe as planilhas `.xlsx` de posição, movimentação e negociação na [Área
 - **Recorrência:** em Transações, confirme as contas que se repetem e diga se divide alguma com alguém.
 - **Cofrinhos:** em Rendimentos, ajuste a taxa e diga se algum é de outra pessoa. O dinheiro dela não entra nas suas somas.
 
+O [manual de utilização](manual/README.md) explica cada tela, com imagens, uma rotina sugerida e os atalhos.
+
 ## Seus dados
 
 - **Onde ficam:** em `data/finance-hub.db`, só no seu computador. O app só responde a este computador.
@@ -99,4 +137,4 @@ Baixe as planilhas `.xlsx` de posição, movimentação e negociação na [Área
 | `EADDRINUSE` ao abrir | O app já está aberto em outro terminal. Feche o outro. |
 | "Falta configurar" em Configurações | Confira se o arquivo se chama `.env`, e não `.env.txt`, e abra o app de novo. |
 | O banco não tem dados de hoje | O MeuPluggy ainda não leu o banco hoje. Tente mais tarde. |
-| "Reconectar" no topo | A autorização venceu. Clique e entre de novo no banco. |
+| Um banco que pede novo acesso, nas pendências | A autorização venceu. Clique nas suas iniciais, abra as pendências e entre de novo no banco. |
