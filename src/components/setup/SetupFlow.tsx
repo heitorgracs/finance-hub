@@ -3,6 +3,7 @@ import { ArrowRight, Check } from 'lucide-react';
 import { getUsualIncome, getLimits, getSetupData, type LimitMode, type SetupChoices, type TagChoice } from '../../domain/setup';
 import { getBucketForTag } from '../../domain/bankCategories';
 import { round2 } from '../../domain/calculations';
+import { getNameOwner, isUnnamed, renameCofrinho } from '../../domain/cofrinhos';
 import { useFinance } from '../../store/FinanceContext';
 import { cn } from '../../utils/format';
 import { parseMoney } from '../../utils/parseMoney';
@@ -110,7 +111,7 @@ export function SetupFlow() {
   const areLimitsValid = isIncomeValid && Object.values(limits).every((v) => Number.isFinite(v) && v >= 0);
   const answerOf = (id: string): CofrinhoAnswer => {
     const c = cofrinhos.find((x) => x.id === id)!;
-    return owners[id] ?? { isMine: !c.excludeFromTotals, cdi: c.cdiPercent ? String(c.cdiPercent).replace('.', ',') : '' };
+    return owners[id] ?? { name: isUnnamed(c.name) ? '' : c.name, isMine: !c.excludeFromTotals, cdi: c.cdiPercent ? String(c.cdiPercent).replace('.', ',') : '' };
   };
   const cdiOf = (id: string) => {
     const { cdi } = answerOf(id);
@@ -120,7 +121,14 @@ export function SetupFlow() {
     const cdi = cdiOf(c.id);
     return cdi === null || (Number.isFinite(cdi) && cdi >= 0 && cdi <= 500);
   });
-  const isStepValid = (step !== 'accounts' || areRatesValid) && (step !== 'limits' || areLimitsValid);
+  const renamed = cofrinhos.map((c) => renameCofrinho(c, answerOf(c.id).name));
+  const isTaken = (id: string) => {
+    const c = renamed.find((x) => x.id === id)!;
+    // Two the bank left without a name are not a conflict of the user's
+    return !isUnnamed(c.name) && Boolean(getNameOwner(renamed, id, c.name));
+  };
+  const areNamesValid = !cofrinhos.some((c) => isTaken(c.id));
+  const isStepValid = (step !== 'accounts' || (areRatesValid && areNamesValid)) && (step !== 'limits' || areLimitsValid);
 
   const tagChoices = (): TagChoice[] => {
     const out: TagChoice[] = [];
@@ -146,7 +154,7 @@ export function SetupFlow() {
   const choices = (): SetupChoices => ({
     ...(skipped.has('accounts') || cofrinhos.length === 0
       ? {}
-      : { cofrinhos: cofrinhos.map((c) => ({ id: c.id, isMine: answerOf(c.id).isMine, cdiPercent: cdiOf(c.id) })) }),
+      : { cofrinhos: cofrinhos.map((c) => ({ id: c.id, name: answerOf(c.id).name.trim(), isMine: answerOf(c.id).isMine, cdiPercent: cdiOf(c.id) })) }),
     tags: tagChoices(),
     ...(skipped.has('recurrences') || data.recurrences.length === 0
       ? {}
@@ -224,7 +232,7 @@ export function SetupFlow() {
 
       <div className="min-w-0">
         {step === 'accounts' && (
-          <AccountsStep cofrinhos={cofrinhos} answerOf={answerOf} onChange={(id, a) => setOwners((p) => ({ ...p, [id]: a }))} />
+          <AccountsStep cofrinhos={cofrinhos} answerOf={answerOf} isTaken={isTaken} onChange={(id, a) => setOwners((p) => ({ ...p, [id]: a }))} />
         )}
         {step === 'income' && (
           <IncomeStep

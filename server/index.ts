@@ -54,13 +54,11 @@ import { applyLatestQuotes, fetchLatestQuotes, hasExchangeQuote } from './quotes
 import { parseB3XlsxBuffer } from './b3XlsxParser.ts';
 import { todayIso } from '../src/domain/localDate.ts';
 import { backupRealData } from './backup.ts';
-import { isReportedByBank } from '../src/domain/cofrinhos.ts';
+import { MAX_COFRINHO_NAME, cofrinhoKey, getNameOwner, isReportedByBank, renameCofrinho } from '../src/domain/cofrinhos.ts';
 import {
-  cofrinhoKey,
   joinCofrinhos,
   recomputeReserves,
   separateCofrinho,
-  withKnownNames,
 } from './cofrinhos.ts';
 import { DEMO_ACCOUNT_IDS } from '../src/data/demo.ts';
 
@@ -260,7 +258,8 @@ function parseSetupChoices(raw: unknown): SetupChoices {
       if (!isObject(c) || typeof c.id !== 'string' || typeof c.isMine !== 'boolean') throw bad();
       const cdiPercent = c.cdiPercent === null ? null : amount(c.cdiPercent);
       if (cdiPercent !== null && cdiPercent > 500) throw bad();
-      return { id: c.id, isMine: c.isMine, cdiPercent };
+      if (c.name !== undefined && (typeof c.name !== 'string' || c.name.trim().length > MAX_COFRINHO_NAME)) throw bad();
+      return { id: c.id, isMine: c.isMine, cdiPercent, ...(c.name === undefined ? {} : { name: c.name }) };
     });
   }
   if (raw.tags !== undefined) {
@@ -1105,19 +1104,13 @@ app.patch('/api/cofrinhos/:id', (req: Request, res: Response, next: NextFunction
       const newName = typeof body.name === 'string' ? body.name.trim() : '';
       const isRenamed = newName !== '' && cofrinhoKey(newName) !== cofrinhoKey(prev.name);
       // Movements are matched by name: two cofrinhos with one name would mix their histories
-      const owner =
-        isRenamed &&
-        list.find((c) => c.id !== id && [c.name, ...(c.sourceAliases ?? [])].some((n) => cofrinhoKey(n) === cofrinhoKey(newName)));
+      const owner = isRenamed && getNameOwner(list, id, newName);
       if (owner) throw makeHttpError(409, `O nome "${newName}" já é do cofrinho ${owner.name}.`);
       if (body.closed && isReportedByBank(state, prev)) {
         throw makeHttpError(409, `O banco ainda informa o cofrinho ${prev.name}, então ele não pode ser encerrado.`);
       }
       const updated: CofrinhoSnapshot = {
-        ...(isRenamed ? withKnownNames(prev, prev.name, newName) : prev),
-        name:
-          typeof body.name === 'string' && body.name.trim()
-            ? body.name.trim()
-            : prev.name,
+        ...renameCofrinho(prev, newName),
         rateLabel: nextRateLabel,
         ...(nextCdi !== undefined ? { cdiPercent: nextCdi } : {}),
         currentBalance: nextBalance,

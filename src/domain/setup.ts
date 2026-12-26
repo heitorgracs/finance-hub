@@ -1,5 +1,6 @@
 import { getTagSuggestions, type TagSuggestion } from './bankCategories';
 import { classifyMonthTransactions, round2, shiftMonth } from './calculations';
+import { getNameOwner, renameCofrinho } from './cofrinhos';
 import { todayIso } from './localDate';
 import { hasNoPayee, normalizeMerchantKey } from './merchantNormalizer';
 import { getFullPayeeName, getPayeeText, getRecurrenceSuggestions, type RecurrenceSuggestion } from './recurrences';
@@ -43,7 +44,8 @@ export interface TagChoice {
 
 /** What the user confirmed. A step that was skipped is absent. */
 export interface SetupChoices {
-  cofrinhos?: { id: string; isMine: boolean; cdiPercent: number | null }[];
+  /** Without a name, the cofrinho keeps the one it has. */
+  cofrinhos?: { id: string; name?: string; isMine: boolean; cdiPercent: number | null }[];
   tags?: TagChoice[];
   recurrences?: { accepted: string[]; refused: string[] };
   limits?: { income: number; mode: BudgetAllocationMode; amounts: Record<string, number> };
@@ -234,7 +236,7 @@ export function applySetup(
       if (!choice) return c;
       const { cdiPercent, isMine } = choice;
       return {
-        ...c,
+        ...renameCofrinho(c, choice.name ?? ''),
         ...(cdiPercent === null ? {} : { cdiPercent, rateLabel: cdiPercent > 0 ? `${cdiPercent}% CDI` : '' }),
         excludeFromTotals: !isMine,
         ownerLabel: isMine ? undefined : c.ownerLabel || 'Terceiros',
@@ -243,6 +245,11 @@ export function applySetup(
         needsReview: false,
       };
     });
+    for (const c of next.cofrinhos) {
+      if (!chosen.get(c.id)?.name?.trim()) continue;
+      const owner = getNameOwner(next.cofrinhos, c.id, c.name);
+      if (owner) throw new SetupError(`O nome "${c.name}" já é do cofrinho ${owner.name}.`);
+    }
   }
   if (choices.tags) next = applyTags(next, choices.tags, new Date().toISOString());
   if (choices.recurrences) {

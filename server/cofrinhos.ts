@@ -9,28 +9,16 @@ import {
   getCofrinhoMovement,
   round2,
 } from '../src/domain/calculations.ts';
-import { getCofrinhoSuccessions } from '../src/domain/cofrinhos.ts';
+import {
+  UNNAMED_RESERVE,
+  cofrinhoKey,
+  getCofrinhoSuccessions,
+  isUnnamed,
+  withKnownNames,
+} from '../src/domain/cofrinhos.ts';
 import { isOwnBankAccount, normText } from '../src/domain/ownTransfers.ts';
 
-/** Shown when the bank reports a reserve without its name. It says nothing about identity. */
-export const UNNAMED_RESERVE = 'Reserva sem nome';
-
-export const cofrinhoKey = (name: string): string => normText(name).replace(/\s+/g, ' ');
-
-/** Adds names a cofrinho is or was known by, so its older movements keep matching it. */
-export function withKnownNames(cofrinho: CofrinhoSnapshot, ...names: string[]): CofrinhoSnapshot {
-  const aliases = [...(cofrinho.sourceAliases ?? [])];
-  const known = new Set(aliases.map(cofrinhoKey));
-  for (const name of names) {
-    const key = cofrinhoKey(name);
-    if (!key || known.has(key)) continue;
-    known.add(key);
-    aliases.push(name);
-  }
-  return aliases.length > 0 ? { ...cofrinho, sourceAliases: aliases } : cofrinho;
-}
-
-const isUnnamed = (name: string) => cofrinhoKey(name) === cofrinhoKey(UNNAMED_RESERVE);
+export { UNNAMED_RESERVE, cofrinhoKey, withKnownNames };
 
 /** Same money seen twice: a few days of yield is the only difference expected. */
 const isSameBalance = (a: number, b: number) =>

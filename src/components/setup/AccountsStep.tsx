@@ -3,10 +3,13 @@ import type { CofrinhoSnapshot } from '../../domain/types';
 import { useFinance } from '../../store/FinanceContext';
 import { formatBRL } from '../../utils/format';
 import { PluggyConnectButton } from '../integrations/PluggyConnectButton';
+import { MAX_COFRINHO_NAME, isUnnamed } from '../../domain/cofrinhos';
 import { SegmentedControl } from '../ui/MotionPrimitives';
 import { Headline, Lead } from '../ui/PageHeader';
 
 export interface CofrinhoAnswer {
+  /** Empty keeps the name it has. */
+  name: string;
   isMine: boolean;
   cdi: string;
 }
@@ -16,10 +19,13 @@ export const LIST = 'divide-y divide-[var(--border-subtle)] border-y border-[var
 export function AccountsStep({
   cofrinhos,
   answerOf,
+  isTaken,
   onChange,
 }: {
   cofrinhos: CofrinhoSnapshot[];
   answerOf: (id: string) => CofrinhoAnswer;
+  /** Another cofrinho already has the name typed here. */
+  isTaken: (id: string) => boolean;
   onChange: (id: string, answer: CofrinhoAnswer) => void;
 }) {
   const { state, privacyMode: masked, backendStatus } = useFinance();
@@ -38,8 +44,19 @@ export function AccountsStep({
             return (
               <li key={c.id} data-testid="setup-cofrinho" className="flex flex-wrap items-center gap-x-6 gap-y-3 py-4">
                 <div className="min-w-0 flex-1 basis-[200px]">
-                  <p className="truncate font-medium">{c.name}</p>
-                  <p className="text-sm text-[var(--text-secondary)]">{formatBRL(c.currentBalance, { masked })}</p>
+                  <input
+                    value={answer.name}
+                    maxLength={MAX_COFRINHO_NAME}
+                    placeholder={isUnnamed(c.name) ? 'Dê um nome' : c.name}
+                    aria-label={`Nome do cofrinho ${c.name}`}
+                    aria-invalid={isTaken(c.id)}
+                    onChange={(e) => onChange(c.id, { ...answer, name: e.target.value })}
+                    className="fh-input h-10 w-full max-w-[300px] px-3 text-base font-medium"
+                  />
+                  <p className="mt-1 text-sm text-[var(--text-secondary)]">
+                    {formatBRL(c.currentBalance, { masked })}
+                    {isTaken(c.id) && <span className="text-[var(--semantic-warning)]"> · Outro cofrinho já tem este nome.</span>}
+                  </p>
                 </div>
                 <SegmentedControl
                   layoutId={`setup-owner-${c.id}`}

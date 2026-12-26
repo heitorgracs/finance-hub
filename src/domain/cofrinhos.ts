@@ -1,5 +1,38 @@
 import { createCofrinhoResolver, getCofrinhoMovement, round2 } from './calculations';
+import { normText } from './ownTransfers';
 import type { CofrinhoSnapshot, FinanceState } from './types';
+
+/** Shown when the bank reports a reserve without its name. It says nothing about identity. */
+export const UNNAMED_RESERVE = 'Reserva sem nome';
+export const MAX_COFRINHO_NAME = 60;
+
+export const cofrinhoKey = (name: string): string => normText(name).replace(/\s+/g, ' ');
+export const isUnnamed = (name: string): boolean => cofrinhoKey(name) === cofrinhoKey(UNNAMED_RESERVE);
+
+/** Adds names a cofrinho is or was known by, so its older movements keep matching it. */
+export function withKnownNames(cofrinho: CofrinhoSnapshot, ...names: string[]): CofrinhoSnapshot {
+  const aliases = [...(cofrinho.sourceAliases ?? [])];
+  const known = new Set(aliases.map(cofrinhoKey));
+  for (const name of names) {
+    const key = cofrinhoKey(name);
+    if (!key || isUnnamed(name) || known.has(key)) continue;
+    known.add(key);
+    aliases.push(name);
+  }
+  return aliases.length > 0 ? { ...cofrinho, sourceAliases: aliases } : cofrinho;
+}
+
+/** With a new name, still known by the old one. An empty name changes nothing. */
+export function renameCofrinho(cofrinho: CofrinhoSnapshot, name: string): CofrinhoSnapshot {
+  const next = name.trim();
+  if (!next || next === cofrinho.name) return cofrinho;
+  const isSame = cofrinhoKey(next) === cofrinhoKey(cofrinho.name);
+  return { ...(isSame ? cofrinho : withKnownNames(cofrinho, cofrinho.name, next)), name: next };
+}
+
+/** Who else has this name. Movements are matched by name, so sharing one would mix two histories. */
+export const getNameOwner = (list: readonly CofrinhoSnapshot[], id: string, name: string): CofrinhoSnapshot | undefined =>
+  list.find((c) => c.id !== id && [c.name, ...(c.sourceAliases ?? [])].some((n) => cofrinhoKey(n) === cofrinhoKey(name)));
 
 /** Ids of the reserves the bank lists now. Null when it lists none, so nothing can be concluded. */
 export function getReportedReserves(state: Pick<FinanceState, 'accounts'>): Set<string> | null {
