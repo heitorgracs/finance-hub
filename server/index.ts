@@ -19,6 +19,7 @@ import type {
 import { getInvoiceMonthForDate, getThirdPartyDeposits, isThirdPartyWithdrawal } from '../src/domain/calculations.ts';
 import { linkKnownPairs, releaseBrokenPairs } from '../src/domain/ownTransfers.ts';
 import { normalizeMerchantKey } from '../src/domain/merchantNormalizer.ts';
+import { applySetup, SetupError, type SetupChoices } from '../src/domain/setup.ts';
 import {
   addB3ImportLog,
   clearMockDataForRealTransition,
@@ -45,7 +46,7 @@ import {
   reclassifyNoiseAndMemory,
   withCoherentType,
 } from './pluggyService.ts';
-import { localOnly } from './localOnly.ts';
+import { APP_HOST, localOnly } from './localOnly.ts';
 import { listTransactionHistory, listUpdates, markUpdatesSeen } from './history.ts';
 import { syncOfficialBenchmarks } from './benchmarksService.ts';
 import { applyBinance, isBinanceConfigured, readBinance } from './binanceService.ts';
@@ -234,6 +235,54 @@ function parseTransactionPatch(
   read('coveredBy', isTextOrNull, (v: string | null) => v || null);
   read('reserveUse', (v) => RESERVE_USES.includes(v as string), (v: Transaction['reserveUse']) => v);
   return patch;
+}
+
+/** Only the known fields, with the right types: this body writes to several lists at once. */
+function parseSetupChoices(raw: unknown): SetupChoices {
+  const bad = () => makeHttpError(400, 'Escolhas inválidas.');
+  const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+  const list = (v: unknown) => {
+    if (!Array.isArray(v)) throw bad();
+    return v as unknown[];
+  };
+  const texts = (v: unknown) => list(v).map((x) => {
+    if (typeof x !== 'string') throw bad();
+    return x;
+  });
+  const amount = (v: unknown) => {
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw bad();
+    return v;
+  };
+  if (!isObject(raw)) throw bad();
+  const out: SetupChoices = {};
+  if (raw.cofrinhos !== undefined) {
+    out.cofrinhos = list(raw.cofrinhos).map((c) => {
+      if (!isObject(c) || typeof c.id !== 'string' || typeof c.isMine !== 'boolean') throw bad();
+      const cdiPercent = c.cdiPercent === null ? null : amount(c.cdiPercent);
+      if (cdiPercent !== null && cdiPercent > 500) throw bad();
+      return { id: c.id, isMine: c.isMine, cdiPercent };
+    });
+  }
+  if (raw.tags !== undefined) {
+    out.tags = list(raw.tags).map((t) => {
+      if (!isObject(t) || typeof t.tagId !== 'string' || (t.bucketId !== null && typeof t.bucketId !== 'string')) throw bad();
+      return { tagId: t.tagId, bucketId: t.bucketId, transactionIds: texts(t.transactionIds), remember: t.remember === true };
+    });
+  }
+  if (raw.recurrences !== undefined) {
+    if (!isObject(raw.recurrences)) throw bad();
+    out.recurrences = { accepted: texts(raw.recurrences.accepted), refused: texts(raw.recurrences.refused) };
+  }
+  if (raw.limits !== undefined) {
+    const { limits } = raw;
+    if (!isObject(limits) || !isObject(limits.amounts) || (limits.mode !== 'PERCENT' && limits.mode !== 'AMOUNT')) throw bad();
+    out.limits = {
+      income: amount(limits.income),
+      mode: limits.mode,
+      amounts: Object.fromEntries(Object.entries(limits.amounts).map(([id, v]) => [id, amount(v)])),
+    };
+  }
+  return out;
 }
 
 function assertPatchReferences(state: FinanceState, patch: TransactionPatch, ids: ReadonlySet<string>): void {
@@ -984,6 +1033,36 @@ app.delete('/api/buckets/:id', (req: Request, res: Response, next: NextFunction)
   }
 });
 
+// 3e. Everything confirmed in the first setup, in one write (POST /api/setup)
+app.post('/api/setup', (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const choices = parseSetupChoices(req.body);
+    const out = saveMutation(res, (state) => {
+      let applied: FinanceState;
+      try {
+        applied = applySetup(state, choices, (prefix) => `${prefix}-${randomUUID()}`);
+      } catch (err) {
+        throw err instanceof SetupError ? makeHttpError(400, err.message) : err;
+      }
+      const nextState: FinanceState = { ...applied, accounts: recomputeReserves(applied.accounts, applied.cofrinhos) };
+      const count = choices.tags?.reduce((sum, t) => sum + t.transactionIds.length, 0) ?? 0;
+      return {
+        state: nextState,
+        result: { ok: true, state: nextState },
+        audit: {
+          entityType: 'STATE',
+          entityId: 'setup',
+          action: 'UPDATE',
+          summary: `Pré-configuração confirmada (${count} lançamentos, ${choices.recurrences?.accepted.length ?? 0} recorrências)`,
+        },
+      };
+    });
+    res.json(out);
+  } catch (err) {
+    next(err);
+  }
+});
+
 // 3f. Atomic Cofrinho Snapshot Update (PATCH /api/cofrinhos/:id)
 app.patch('/api/cofrinhos/:id', (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -1231,6 +1310,10 @@ app.post(
             ? clearMockDataForRealTransition(currentState)
             : currentState;
         const result = applyItemSnapshot(baseState, snapshot);
+        // The first bank of someone who has not organised anything yet
+        if (baseState.connections.length === 0 && baseState.transactions.length === 0 && !baseState.setup) {
+          result.nextState = { ...result.nextState, setup: 'PENDING' };
+        }
         const connection = result.nextState.connections.find((c) => c.id === snapshot.item.id)!;
 
         upsertPluggyItem({
@@ -1251,6 +1334,7 @@ app.post(
             id: randomUUID(),
             label: `${connection.institutionName} conectado`,
             warnings: snapshot.warnings,
+            isFirstLoad: !currentState.connections.some((c) => c.id === connection.id),
           },
           audit: {
             entityType: 'STATE',
@@ -1599,6 +1683,6 @@ if (isDirectRun) {
     console.log(
       `[Finance Hub API] listening on http://127.0.0.1:${PORT} (mode=${mode}, pluggyConfigured=${pluggyConfigured}, sandbox=${sandbox})`
     );
-    if (servesApp) console.log(`\nFinance Hub pronto. Abra http://localhost:${PORT}\n`);
+    if (servesApp) console.log(`\nFinance Hub pronto. Abra http://${APP_HOST}:${PORT}\n`);
   });
 }

@@ -8,9 +8,9 @@ export interface GuideStep {
 }
 
 const month: GuideStep = {
-  refs: ['GER-05'],
+  refs: ['GER-12'],
   title: 'O mês que você está vendo',
-  text: 'Cada coluna é um mês: acima da linha, sobrou dinheiro; abaixo, faltou. Clique em uma para abrir aquele mês.',
+  text: 'As setas trocam o mês. O clique no nome abre o ano, com quanto você guardou e investiu em cada mês.',
 };
 
 /** What each screen explains, in the order a new person would read it. */

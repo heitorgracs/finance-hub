@@ -5,8 +5,7 @@ import { FLOW_COLORS, FlowFigure, GROUP_COLORS, flowKey, formatShare, getNodeCol
 import { GrowthLine } from '../components/home/GrowthLine';
 import { requestSettingsTab } from '../components/settings/tabRequest';
 import { TipContent, useHoverTip, type Point, type TipRow } from '../components/ui/HoverTip';
-import { MonthTimeline } from '../components/ui/MonthTimeline';
-import { Fact, FactRow, Headline, InlineFigure, Lead } from '../components/ui/PageHeader';
+import { Fact, FactRow, Headline, InlineFigure, Lead, PAGE_HEADLINE, Phrases } from '../components/ui/PageHeader';
 import {
   classifyMonthTransactions,
   getBucketProgress,
@@ -22,6 +21,7 @@ import { LeftoverPlacesTip, LeftoverWindow, listAccountChanges } from '../compon
 import { getOutsideIncome } from '../domain/outsideIncome';
 import { getAccountName } from '../components/ui/accountName';
 import { getLeftoverPlaces } from '../domain/leftoverPlaces';
+import { countSuggested, getTagSuggestions } from '../domain/bankCategories';
 import { getCofrinhosToReview, getCofrinhoSuccessions } from '../domain/cofrinhos';
 import { todayIso } from '../domain/localDate';
 import {
@@ -529,9 +529,9 @@ export function HomePage() {
 
   return (
     <div>
-      <section className="grid grid-cols-[minmax(0,1fr)] gap-x-12 gap-y-6 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
+      <section>
         <div className="min-w-0">
-          <Headline as="h1" data-ref="INI-01" className="max-w-[24ch] text-[clamp(28px,4vw,54px)] leading-[1.06]">
+          <Headline as="h1" data-ref="INI-01" className={PAGE_HEADLINE}>
             <Phrases text={isFuture ? `${title[0].toUpperCase()}${title.slice(1)} ainda não chegou.` : getHomeHeadline(flow)} />
           </Headline>
           <Lead className="mt-4" data-ref="INI-02">
@@ -579,10 +579,11 @@ export function HomePage() {
             })}
           </Lead>
           <PendingReviews />
+          <SetupToFinish />
+            <TagsToSuggest />
           <CofrinhosToReview />
           <AuditWarning />
         </div>
-        <MonthTimeline ranges />
       </section>
       <LeftoverWindow
         open={placesOpen}
@@ -734,21 +735,6 @@ function AuditWarning() {
   );
 }
 
-/** Breaks only after a comma while each part fits the line; amounts never split. */
-function Phrases({ text }: { text: string }) {
-  const parts = text.replace(/R\$ /g, 'R$\u00a0').split(/(?<=,) /);
-  return (
-    <>
-      {parts.map((part, i) => (
-        <React.Fragment key={i}>
-          {i > 0 && ' '}
-          <span className="inline-block text-balance">{part}</span>
-        </React.Fragment>
-      ))}
-    </>
-  );
-}
-
 /** A month that has not arrived: only what is already known of it. */
 function FutureText() {
   const { state, selectedMonth, privacyMode: masked } = useFinance();
@@ -782,6 +768,43 @@ function PendingReviews() {
       className="mt-3 min-h-8 text-left text-sm text-[var(--text-secondary)] underline decoration-dotted underline-offset-4 hover:text-[var(--text-primary)]"
     >
       {count === 1 ? '1 lançamento espera' : `${count} lançamentos esperam`} a sua confirmação.
+    </button>
+  );
+}
+
+/** From here on, spending without a tag leaves the diagram with nothing to tell. */
+const MANY_WITHOUT_TAG = 10;
+
+function SetupToFinish() {
+  const { state, setSetupStatus } = useFinance();
+  if (state.setup !== 'LATER') return null;
+  return (
+    <button
+      type="button"
+      data-ref="INI-10"
+      data-testid="setup-resume"
+      onClick={() => setSetupStatus('PENDING')}
+      className="mt-3 block min-h-8 text-left text-sm text-[var(--text-secondary)] underline decoration-dotted underline-offset-4 hover:text-[var(--text-primary)]"
+    >
+      Falta conferir as sugestões de tags, contas fixas e limites.
+    </button>
+  );
+}
+
+function TagsToSuggest() {
+  const { state, navigateToTransactions } = useFinance();
+  const count = useMemo(() => countSuggested(getTagSuggestions(state)), [state]);
+  // The setup already asks about them
+  if (count < MANY_WITHOUT_TAG || state.setup === 'LATER') return null;
+  return (
+    <button
+      type="button"
+      data-ref="INI-09"
+      data-testid="tags-to-suggest"
+      onClick={() => navigateToTransactions({})}
+      className="mt-3 block min-h-8 text-left text-sm text-[var(--text-secondary)] underline decoration-dotted underline-offset-4 hover:text-[var(--text-primary)]"
+    >
+      {count} gastos sem tag têm a categoria do banco.
     </button>
   );
 }

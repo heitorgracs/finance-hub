@@ -24,7 +24,6 @@ import { getMonthName, getMonthTitle } from '../domain/narrative';
 import type { B3DividendEvent } from '../domain/types';
 import { useFinance } from '../store/FinanceContext';
 import { cn, formatBRL, formatDateBR } from '../utils/format';
-import { MonthTimeline } from '../components/ui/MonthTimeline';
 
 const EVENT_LABELS: Record<B3DividendEvent['eventType'], string> = {
   DIVIDENDO: 'dividendo',
@@ -76,6 +75,7 @@ export function YieldsPage() {
     () => ({
       month: selectedMonth,
       today,
+      hasCdi: state.benchmarks.length > 0,
       ownCofrinhos: fixedIncome.cofrinhos.filter((c) => !c.excludeFromTotals).length,
       yield: monthYield.total,
       forecast: monthYield.forecast.total,
@@ -144,9 +144,6 @@ export function YieldsPage() {
         headline={<Sentence plain masked={masked} parts={headline} figures={figures} />}
         detail={
           detail.length > 0 ? <Sentence masked={masked} parts={detail} figures={figures} /> : undefined
-        }
-        aside={
-          <MonthTimeline />
         }
       />
 

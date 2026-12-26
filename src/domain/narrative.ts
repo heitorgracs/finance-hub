@@ -45,6 +45,22 @@ export function getHomeHeadline(flow: MoneyFlow): string {
   return `De cada R$ 100, R$ ${kept} não foram gastos.`;
 }
 
+/** Cuts a headline where it may break: at each line break inside its text. */
+export function splitLines<T>(parts: (string | T)[]): (string | T)[][] {
+  const lines: (string | T)[][] = [[]];
+  for (const part of parts) {
+    if (typeof part !== 'string') {
+      lines[lines.length - 1].push(part);
+      continue;
+    }
+    part.split('\n').forEach((text, i) => {
+      if (i > 0) lines.push([]);
+      if (text) lines[lines.length - 1].push(text);
+    });
+  }
+  return lines;
+}
+
 /** Text next to text is one piece: the screens treat what follows a figure in its own way. */
 export function joinText<T>(parts: (string | T)[]): (string | T)[] {
   return parts.reduce<(string | T)[]>((all, part) => {

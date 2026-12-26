@@ -23,7 +23,7 @@ import type {
   Transaction,
 } from '../src/domain/types.ts';
 import { applyRulesToTransactions } from '../src/domain/rulesEngine.ts';
-import { findMatchingMerchantMemory } from '../src/domain/merchantNormalizer.ts';
+import { findMatchingMerchantMemory, hasNoPayee } from '../src/domain/merchantNormalizer.ts';
 import { getInvoiceMonthForDate, isReportableTransaction, round2 } from '../src/domain/calculations.ts';
 import { todayIso } from '../src/domain/localDate.ts';
 import { recomputeReserves, syncCofrinhos, UNNAMED_RESERVE } from './cofrinhos.ts';
@@ -482,6 +482,8 @@ function refreshTransaction(
     next.invoiceMonth = incoming.invoiceMonth;
   }
   if (incoming.installment) next.installment = incoming.installment;
+  if (incoming.bankCategory) next.bankCategory = incoming.bankCategory;
+  if (incoming.bankPayee) next.bankPayee = incoming.bankPayee;
   return next.type === current.type ? next : withCoherentType(next);
 }
 
@@ -522,6 +524,7 @@ export function mapPluggyTransaction(
       : undefined;
 
   const invoiceMonth = resolveInvoiceMonth(tx, account);
+  const payee = type === 'EXPENSE' && hasNoPayee(description) ? tx.paymentData?.receiver?.name?.trim() : undefined;
 
   return {
     id: `tx-plg-${tx.id}`,
@@ -535,6 +538,8 @@ export function mapPluggyTransaction(
     bucketId: null,
     tagIds: [],
     installment,
+    ...(tx.categoryId ? { bankCategory: tx.categoryId } : {}),
+    ...(payee ? { bankPayee: payee } : {}),
     isInternalTransfer: false,
     isHiddenFromReports: false,
     cashFlowCategory: type === 'EXPENSE' ? 'CONSUMPTION' : undefined,

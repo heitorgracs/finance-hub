@@ -74,8 +74,8 @@ export function getTransactionsStory({ count, totals, month, filtered, currentYe
     return {
       headline: [
         filtered
-          ? `Nenhum lançamento com esses filtros${title ? ` em ${title}` : ''}.`
-          : `Nenhum lançamento${title ? ` em ${title}` : ''}.`,
+          ? `Nenhum lançamento com esses filtros${title ? `\nem ${title}` : ''}.`
+          : `Nenhum lançamento${title ? `\nem ${title}` : ''}.`,
       ],
       detail: [],
     };
@@ -95,7 +95,7 @@ export function getTransactionsStory({ count, totals, month, filtered, currentYe
     return {
       headline: [
         { figure: 'count', amount: count, count: true },
-        ` ${plural(count, 'lançamento', 'lançamentos')}${title ? ` de ${title}` : ''}: `,
+        ` ${plural(count, 'lançamento', 'lançamentos')}${title ? ` de ${title}` : ''}:\n`,
         { figure: 'net', amount: Math.abs(net) },
         net < 0
           ? kind === 'SAVED' ? ' retirados.' : ' resgatados.'
@@ -130,7 +130,7 @@ export function getTransactionsStory({ count, totals, month, filtered, currentYe
     return {
       headline: [
         { figure: 'count', amount: count, count: true },
-        ` ${noun} ${title ? `de ${title} ` : ''}${plural(count, move.one, move.many)} `,
+        ` ${noun}${title ? ` de ${title}` : ''}\n${plural(count, move.one, move.many)} `,
         { figure: move.figure, amount: move.amount },
         '.',
       ],
@@ -157,7 +157,7 @@ export function getTransactionsStory({ count, totals, month, filtered, currentYe
   return {
     headline: [
       { figure: 'count', amount: count, count: true },
-      ` ${noun}${title ? ` em ${title}` : ''}.`,
+      ` ${noun}${title ? `\nem ${title}` : ''}.`,
     ],
     detail,
   };
@@ -257,7 +257,7 @@ export function getAccountsStory(state: FinanceState, today: string): {
   );
   const headline: StoryPart[] =
     totalAvailable < 0
-      ? ['Suas contas estão ', { figure: 'available', amount: -totalAvailable }, ' no negativo.']
+      ? ['Suas contas estão ', { figure: 'available', amount: -totalAvailable }, '\nno negativo.']
       : totalAvailable === 0
         ? ['Nada disponível nas contas hoje.']
         : [{ figure: 'available', amount: totalAvailable }, ' disponíveis hoje.'];
@@ -375,7 +375,7 @@ export function getBillsStory(
 
   const detail: StoryPart[] = [];
   const headline: StoryPart[] = first
-    ? [{ figure: 'next', amount: sum(next) }, ` ${when(first)}.`]
+    ? [{ figure: 'next', amount: sum(next) }, ` ${when(first)}.`.replace(/ (em|na) /, '\n$1 ')]
     : [{ figure: 'overdue', amount: sum(overdue) }, ' em faturas vencidas.'];
 
   if (overdue.length > 0) {
@@ -463,11 +463,12 @@ export function getDebtsStory(state: FinanceState, currentYear: string): {
         : ' por mês.'
     );
   }
+  if (end) detail.push(`${detail.length > 0 ? ' ' : ''}A última parcela é em ${getMonthTitle(end, currentYear)}.`);
   return {
     headline: [
       'Faltam ',
       { figure: 'owed', amount: totalRemainingBalance },
-      end ? `, com a última parcela em ${getMonthTitle(end, currentYear)}.` : '.',
+      plural(active.length, '\npara quitar a dívida.', '\npara quitar as dívidas.'),
     ],
     detail,
   };

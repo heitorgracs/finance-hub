@@ -10,7 +10,9 @@ import { isDemoSession } from '../../data/demoSession';
 import { useFinance } from '../../store/FinanceContext';
 import { cn, formatSyncTimestampBR } from '../../utils/format';
 import { DropdownMenu, ToastStack } from '../ui/DataTableControls';
+import { Logo } from '../ui/Logo';
 import { TipContent, useHoverTip } from '../ui/HoverTip';
+import { SetupFlow } from '../setup/SetupFlow';
 import { MonthSwitch } from './MonthSwitch';
 import { ReferenceOverlay } from './ReferenceOverlay';
 import { UpdatesPanel } from './UpdatesPanel';
@@ -91,6 +93,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     resetDemoData,
     canResetDemo,
     offlineCopy,
+    setSetupStatus,
   } = useFinance();
 
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -138,7 +141,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     !offlineCopy &&
     ['home', 'budget', 'transactions', 'invoices', 'yields'].includes(activeRoute) &&
     [state.accounts, state.transactions, state.connections, state.b3Positions].every((list) => list.length === 0);
-  const canGuide = isReady && !isWelcome && (!offlineCopy || offlineCopy.exists);
+  const isSetup =
+    isReady &&
+    !offlineCopy &&
+    !isWelcome &&
+    (state.setup === 'PENDING' || state.setup === 'REVIEW') &&
+    ['home', 'budget', 'transactions'].includes(activeRoute);
+  const canGuide = isReady && !isWelcome && !isSetup && (!offlineCopy || offlineCopy.exists);
 
   const highlighted = hoveredSection ?? section.label;
 
@@ -155,8 +164,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             type="button"
             onClick={() => setActiveRoute('home')}
             data-ref="GER-01"
-            className="flex-1 whitespace-nowrap rounded-[6px] text-left text-lg font-semibold tracking-tight md:flex-none"
+            className="flex flex-1 items-center gap-2.5 whitespace-nowrap rounded-[6px] text-left text-lg font-semibold tracking-tight md:flex-none"
           >
+            <Logo className="h-[22px] w-auto shrink-0" />
             Finance Hub
           </button>
 
@@ -298,6 +308,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   label: page.label,
                   onClick: () => setActiveRoute(page.id),
                 })),
+                ...(isReady && !offlineCopy && state.transactions.length > 0
+                  ? [
+                      {
+                        label: 'Pré-configuração',
+                        onClick: () => {
+                          if (!isSetup) setSetupStatus('REVIEW');
+                          setActiveRoute('home');
+                        },
+                      },
+                    ]
+                  : []),
                 { label: 'Atalhos de teclado', onClick: () => setShortcutsOpen(true) },
                 {
                   label: codesOn ? 'Esconder códigos da tela' : 'Mostrar códigos da tela',
@@ -358,7 +379,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {!isReady && <p data-ref="GER-11" className="py-10 text-[var(--text-secondary)]">Lendo seus dados…</p>}
         {isReady && offlineCopy?.exists && <OfflineBanner savedAt={offlineCopy.savedAt} />}
         {isDemoSession() && <DemoBanner onOpenGuide={() => setGuideOpen(true)} />}
-        {isReady && (offlineCopy && !offlineCopy.exists ? <OfflineScreen /> : isWelcome ? <Welcome /> : children)}
+        {isReady && (offlineCopy && !offlineCopy.exists ? <OfflineScreen /> : isWelcome ? <Welcome /> : isSetup ? <SetupFlow /> : children)}
       </main>
 
       {/* Global Notifications */}

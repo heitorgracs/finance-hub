@@ -42,26 +42,32 @@ const list = (names: string[]) =>
 // ---------------------------------------------------------------------------
 
 export function getInvestmentsHeadline(
-  a: Pick<InvestmentsAnalytics, 'positions' | 'totalPortfolioValue' | 'totalProfitLoss'>
+  a: Pick<InvestmentsAnalytics, 'positions' | 'totalPortfolioValue'>
 ): WealthPart[] {
   if (a.positions.length === 0) return ['Nenhum investimento cadastrado.'];
   const only = (assetClass: string) => a.positions.every((p) => p.assetClass === assetClass);
   const subject =
     a.positions.length === 1
-      ? 'Seu investimento vale '
+      ? 'Seu investimento vale\n'
       : only('ACAO')
-        ? 'Suas ações valem '
+        ? 'Suas ações valem\n'
         : only('FII')
-          ? 'Seus fundos imobiliários valem '
-          : 'Seus investimentos valem ';
-  const parts: WealthPart[] = [subject, { value: 'value', amount: a.totalPortfolioValue }];
+          ? 'Seus fundos imobiliários valem\n'
+          : 'Seus investimentos valem\n';
+  return [subject, { value: 'value', amount: a.totalPortfolioValue }, '.'];
+}
+
+/** How far the value is from what was paid. */
+export function getInvestmentsDifference(
+  a: Pick<InvestmentsAnalytics, 'positions' | 'totalProfitLoss'>
+): WealthPart[] {
+  if (a.positions.length === 0) return [];
   const withCost = a.positions.filter((p) => p.hasCostBasis).length;
-  if (withCost === 0) return [...parts, '. Falta o preço de compra.'];
-  const scope = withCost < a.positions.length ? '. Onde há preço de compra, ' : '. ';
-  const start = (text: string) => scope + (scope === '. ' ? text[0].toUpperCase() + text.slice(1) : text);
-  if (Math.abs(a.totalProfitLoss) < 0.01) return [...parts, start('é o mesmo que você pagou.')];
+  if (withCost === 0) return ['Falta o preço de compra.'];
+  const start = (text: string) =>
+    withCost < a.positions.length ? `Onde há preço de compra, ${text}` : text[0].toUpperCase() + text.slice(1);
+  if (Math.abs(a.totalProfitLoss) < 0.01) return [start('é o mesmo que você pagou.')];
   return [
-    ...parts,
     start('são '),
     { value: 'difference', amount: Math.abs(a.totalProfitLoss) },
     ` ${a.totalProfitLoss > 0 ? 'acima' : 'abaixo'} do que você pagou.`,
@@ -276,6 +282,7 @@ export interface YieldsStory {
   today: string;
   /** Cofrinhos of the user, not of other people. */
   ownCofrinhos: number;
+  hasCdi?: boolean;
   yield: number;
   /** Not happened yet: never added to `yield`. */
   forecast: number;
@@ -290,25 +297,26 @@ export function getYieldsHeadline(s: YieldsStory): WealthPart[] {
   if (s.month > s.today.slice(0, 7)) {
     if (s.forecast < 0.01) return [`${title[0].toUpperCase()}${title.slice(1)} ainda não chegou.`];
     return [
-      s.ownCofrinhos === 1 ? 'Seu cofrinho deve render ' : 'Seus cofrinhos devem render ',
+      s.ownCofrinhos === 1 ? 'Seu cofrinho deve render\n' : 'Seus cofrinhos devem render\n',
       { value: 'forecast', amount: s.forecast },
-      ` em ${title}.`,
+      '.',
     ];
   }
-  const when = `em ${title}${s.month === s.today.slice(0, 7) ? ', até hoje' : ''}.`;
+  const when = `em ${title}.`;
   if (s.yield >= 0.01) {
     return [
-      s.ownCofrinhos === 1 ? 'Seu cofrinho deve ter rendido ' : 'Seus cofrinhos devem ter rendido ',
+      s.ownCofrinhos === 1 ? 'Seu cofrinho rendeu\ncerca de ' : 'Seus cofrinhos renderam\ncerca de ',
       { value: 'yield', amount: s.yield },
-      ` ${when}`,
+      '.',
     ];
   }
-  if (s.dividends >= 0.01) return ['Chegaram ', { value: 'dividends', amount: s.dividends }, ` em dividendos ${when}`];
-  if (s.credits >= 0.01) return ['Sua conta rendeu ', { value: 'credits', amount: s.credits }, ` ${when}`];
-  return [`Nenhum rendimento registrado ${when}`];
+  if (s.dividends >= 0.01) return ['Chegaram ', { value: 'dividends', amount: s.dividends }, `\nem dividendos ${when}`];
+  if (s.credits >= 0.01) return ['Sua conta rendeu ', { value: 'credits', amount: s.credits }, `\n${when}`];
+  return [`Nenhum rendimento registrado\n${when}`];
 }
 
 export function getYieldsDetail(s: YieldsStory): WealthPart[] {
+  const title = getMonthTitle(s.month, s.today.slice(0, 4));
   const parts: WealthPart[] = [];
   const add = (...more: WealthPart[]) => {
     if (parts.length > 0) more[0] = ` ${more[0] as string}`;
@@ -316,13 +324,13 @@ export function getYieldsDetail(s: YieldsStory): WealthPart[] {
   };
   const future = s.month > s.today.slice(0, 7);
   const hasYield = s.yield >= 0.01;
-  if (!future && hasYield) add('Valor estimado pelo CDI, já sem o imposto.');
-  if (future && s.forecast >= 0.01) add('Previsto com o saldo de hoje e o último CDI, já sem o imposto.');
+  if (!future && hasYield) add(`Estimado pelo CDI de ${title}${s.month === s.today.slice(0, 7) ? ' até hoje' : ''}, já sem o imposto.`);
+  if (future && s.forecast >= 0.01) add(`Previsto para ${title} com o saldo de hoje e o último CDI, já sem o imposto.`);
   if (!future && s.forecast >= 0.01) {
     add('Até o fim do mês, devem render mais ', { value: 'forecast', amount: s.forecast }, '.');
   }
   if (!future && !hasYield && s.ownCofrinhos > 0) {
-    add('O rendimento dos cofrinhos não foi estimado: falta a taxa ou o CDI.');
+    add(`O rendimento dos cofrinhos não foi estimado: falta ${s.hasCdi ? 'informar a taxa' : 'a taxa ou o CDI'}.`);
   }
   if (hasYield) {
     if (s.dividends >= 0.01) add('Em dividendos, chegaram ', { value: 'dividends', amount: s.dividends }, '.');

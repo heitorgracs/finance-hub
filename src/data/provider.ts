@@ -1,3 +1,4 @@
+import type { SetupChoices } from '../domain/setup';
 import type {
   BenchmarkPoint,
   BudgetBucket,
@@ -153,6 +154,8 @@ export interface FinanceDataProvider {
     patch: Partial<Omit<BudgetBucket, 'id'>>
   ): Promise<{ bucket: BudgetBucket; state: FinanceState }>;
   deleteBucketApi?(id: string): Promise<{ state: FinanceState }>;
+  /** Everything confirmed in the first setup, in one write. */
+  applySetupApi?(choices: SetupChoices): Promise<{ state: FinanceState }>;
   updateCofrinhoApi?(
     id: string,
     patch: Partial<Omit<CofrinhoSnapshot, 'id'>>
@@ -845,6 +848,14 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
         body: JSON.stringify(patch),
       },
       'Falha ao atualizar cofrinho no banco local'
+    );
+  }
+
+  async applySetupApi(choices: SetupChoices): Promise<{ state: FinanceState }> {
+    return this.write<{ state?: FinanceState }>(
+      '/api/setup',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(choices) },
+      'Falha ao gravar as escolhas'
     );
   }
 

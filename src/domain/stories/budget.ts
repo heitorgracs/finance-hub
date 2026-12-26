@@ -44,25 +44,32 @@ export function getTimeLeft({ day, days }: MonthPace): string {
   return `faltando ${left} ${left === 1 ? 'dia' : 'dias'} para acabar o mês`;
 }
 
+/** With most of the spending outside the buckets, comparing with the limits says nothing. */
+const isMostlyUnassigned = (p: BucketProgressResult) =>
+  p.uncategorizedTotal > 0 && p.uncategorizedTotal * 2 >= p.totalExpenseActual;
+
 export function getBudgetHeadline(p: BucketProgressResult, today: string): StoryPart<'gap'>[] {
   const month = getMonthTitle(p.month, today.slice(0, 4));
   const closed = isClosedMonth(p.month, today);
   if (p.totalExpenseTarget <= 0) return ['Nenhum limite de gasto definido.'];
+  if (isMostlyUnassigned(p)) {
+    return ['Falta escolher a meta\nde ', { value: 'gap', amount: p.uncategorizedTotal }, ' em gastos.'];
+  }
   const gap = round2(p.totalExpenseTarget - p.totalExpenseActual);
   if (gap === 0) {
-    return [closed ? `Os limites de ${month} foram usados por inteiro.` : `Os limites de ${month} já foram usados.`];
+    return [closed ? `Os limites de ${month}\nforam usados por inteiro.` : `Os limites de ${month}\njá foram usados.`];
   }
   if (gap < 0) {
     return [
       closed ? 'Os gastos passaram ' : 'Os gastos já passaram ',
       { value: 'gap', amount: -gap },
-      ` dos limites de ${month}.`,
+      `\ndos limites de ${month}.`,
     ];
   }
   return [
     closed ? 'Sobraram ' : 'Ainda cabem ',
     { value: 'gap', amount: gap },
-    closed ? ` dos limites de ${month}.` : ` nos limites de ${month}.`,
+    closed ? `\ndos limites de ${month}.` : `\nnos limites de ${month}.`,
   ];
 }
 
@@ -84,7 +91,9 @@ export function getBudgetSentence(
     'Você gastou ',
     { value: 'spent', amount: p.totalExpenseActual },
   ];
-  if (p.totalExpenseTarget > 0) {
+  if (p.totalExpenseTarget > 0 && isMostlyUnassigned(p)) {
+    parts.push('. Sem as metas, ainda não dá para comparar com os limites.');
+  } else if (p.totalExpenseTarget > 0) {
     const used = Math.round((p.totalExpenseActual / p.totalExpenseTarget) * 100);
     parts.push(' de ', { value: 'limit', amount: p.totalExpenseTarget });
     parts.push(
@@ -309,10 +318,10 @@ export function getTagsHeadline(groups: readonly TagGroup[], month: string, curr
   const out = groups.find((group) => group.id === 'out');
   const top = out?.rows.find((row) => row.tag && row.amount > 0);
   if (!out || out.total <= 0) return `Nenhum gasto em ${when}.`;
-  if (!top) return `Nenhum gasto de ${when} tem tag.`;
+  if (!top) return `Nenhum gasto de ${when}\ntem tag.`;
   const share = Math.min(100, Math.round(top.share));
   if (share < 1) return `${top.tag!.name} foi a maior tag de ${when}.`;
-  return `${top.tag!.name} levou R$ ${share} de cada R$ 100 gastos em ${when}.`;
+  return `De cada R$ 100 gastos, R$ ${share} foram para ${top.tag!.name}.`;
 }
 
 export const describeIdleTags = (count: number, month: string) =>

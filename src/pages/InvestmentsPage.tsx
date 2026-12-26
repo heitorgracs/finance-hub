@@ -6,6 +6,7 @@ import {
   getDividendMonths,
   getDividendsByTicker,
   getHistoryQuality,
+  getInvestmentsDifference,
   getInvestmentsHeadline,
   getMovementSentence,
   getQuoteNotes,
@@ -29,11 +30,10 @@ import { SegmentedControl } from '../components/ui/MotionPrimitives';
 import { PageHeader } from '../components/ui/PageHeader';
 import { ASSET_CLASS_LABELS, getInvestmentsAnalytics, type EnrichedB3Position } from '../domain/calculations';
 import { todayIso } from '../domain/localDate';
-import { getMonthName, getMonthTitle } from '../domain/narrative';
+import { getMonthName, getMonthTitle, joinText } from '../domain/narrative';
 import type { B3AssetClass } from '../domain/types';
 import { useFinance } from '../store/FinanceContext';
 import { cn, formatBRL, formatDateBR } from '../utils/format';
-import { MonthTimeline } from '../components/ui/MonthTimeline';
 
 type Range = 'HELD' | '6M' | '1A';
 type Mode = 'DIVIDENDS' | 'QUOTES';
@@ -78,7 +78,10 @@ export function InvestmentsPage() {
   );
   const { positions, cashFlowBridge: bridge } = analytics;
   const headline = useMemo(() => getInvestmentsHeadline(analytics), [analytics]);
-  const movement = useMemo(() => getMovementSentence(bridge, currentYear), [bridge, currentYear]);
+  const detail = useMemo(
+    () => joinText([...getInvestmentsDifference(analytics), ...(analytics.positions.length > 0 ? [' '] : []), ...getMovementSentence(bridge, currentYear)]),
+    [analytics, bridge, currentYear]
+  );
   const dividendMonths = useMemo(() => getDividendMonths(analytics), [analytics]);
   const dividendsByTicker = useMemo(
     () => getDividendsByTicker(analytics.dividendsReceived, dividendMonths.map((d) => d.month)),
@@ -111,6 +114,7 @@ export function InvestmentsPage() {
       <PageHeader
         title="Investimentos"
         code="INV"
+        className="mb-6"
         headline={
           <Sentence
             plain
@@ -133,24 +137,6 @@ export function InvestmentsPage() {
                   />
                 ),
               },
-              difference: {
-                color: 'var(--semantic-invest)',
-                testId: 'investments-difference',
-                tip: () => (
-                  <TipContent
-                    title={`${percent(analytics.totalProfitLossPercent, { showSign: true, masked })} sobre o que você pagou`}
-                    masked={masked}
-                    rows={[
-                      { label: 'Você pagou', amount: analytics.totalInvestedCost },
-                      {
-                        label: 'Vale hoje',
-                        amount: analytics.totalInvestedCost + analytics.totalProfitLoss,
-                      },
-                      { label: 'Diferença', amount: analytics.totalProfitLoss, total: true },
-                    ]}
-                  />
-                ),
-              },
             }}
           />
         }
@@ -158,19 +144,37 @@ export function InvestmentsPage() {
           <span data-testid="b3-bridge-card">
             <Sentence
               masked={masked}
-              parts={movement}
+              parts={detail}
               figures={{
-                stocks: { color: 'var(--semantic-invest)', tip: movementTip, onClick: openMovements },
+                difference: {
+                  color: 'var(--semantic-invest)',
+                  testId: 'investments-difference',
+                  tip: () => (
+                    <TipContent
+                      title={`${percent(analytics.totalProfitLossPercent, { showSign: true, masked })} sobre o que você pagou`}
+                      masked={masked}
+                      rows={[
+                        { label: 'Você pagou', amount: analytics.totalInvestedCost },
+                        {
+                          label: 'Vale hoje',
+                          amount: analytics.totalInvestedCost + analytics.totalProfitLoss,
+                        },
+                        { label: 'Diferença', amount: analytics.totalProfitLoss, total: true },
+                      ]}
+                    />
+                  ),
+                },
+                stocks: { color: 'var(--semantic-invest)', testId: 'investments-put', tip: movementTip, onClick: openMovements },
                 cofrinhos: { color: 'var(--semantic-invest)', tip: movementTip, onClick: openMovements },
                 withdrawn: { color: 'var(--flow-other)', tip: movementTip, onClick: openMovements },
               }}
             />
           </span>
         }
-        aside={
+        tools={
           <>
-            <MonthTimeline />
             <Button
+              className="ml-auto"
               leftIcon={<FileSpreadsheet className="h-4 w-4" />}
               onClick={() => setImportOpen(true)}
               data-testid="investments-import-b3-btn" data-ref="INV-03.a"

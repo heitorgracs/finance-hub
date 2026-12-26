@@ -18,7 +18,6 @@ import type { Tag } from '../domain/types';
 import { useTweened } from '../hooks/useTweened';
 import { useFinance } from '../store/FinanceContext';
 import { cn, formatBRL, formatDateBR } from '../utils/format';
-import { MonthTimeline } from '../components/ui/MonthTimeline';
 
 const BAR_COLOR: Record<TagGroup['id'], string> = {
   out: 'var(--semantic-expense)',
@@ -111,10 +110,20 @@ export function TagsPage() {
             ? 'Nenhuma tag criada.'
             : getTagsHeadline(groups, selectedMonth, todayIso().slice(0, 4))
         }
-        aside={
+        tools={
           <>
-            <MonthTimeline />
+            {state.tags.length > 0 && (
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={`Procurar entre ${state.tags.length} tags`}
+                aria-label="Filtrar tags pelo nome" data-ref="TAG-04"
+                className="fh-input h-10 w-full px-4 text-sm sm:w-72"
+              />
+            )}
             <Button
+              className="ml-auto"
               leftIcon={<Plus className="h-4 w-4" />}
               onClick={() => setEditor({ open: true, tag: null })}
               data-testid="add-tag-btn" data-ref="TAG-03"
@@ -124,17 +133,6 @@ export function TagsPage() {
           </>
         }
       />
-
-      {state.tags.length > 0 && (
-        <input
-          type="search"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder={`Procurar entre ${state.tags.length} tags`}
-          aria-label="Filtrar tags pelo nome" data-ref="TAG-04"
-          className="fh-input mt-7 h-10 w-full px-4 text-sm sm:w-72"
-        />
-      )}
 
       {shownGroups.map((group) => (
         <section key={group.id} data-ref="TAG-05" aria-labelledby={`tags-${group.id}`} className="mt-9">

@@ -44,6 +44,8 @@ export function PreferenceSettings() {
     privacyMode,
     isSyncing,
     updatePreferences,
+    setSetupStatus,
+    setActiveRoute,
     syncAll,
     resetDemoData,
     canResetDemo,
@@ -116,6 +118,22 @@ export function PreferenceSettings() {
           <PluggyLinkExistingItem />
         </div>
       </FormSection>
+
+      {state.transactions.length > 0 && (
+        <FormSection title="Pré-configuração" data-ref="CFG-20" note="Cofrinhos, renda, tags, contas fixas e limites, com sugestões.">
+          <div className="py-4">
+            <Button
+              data-testid="settings-open-setup"
+              onClick={() => {
+                setSetupStatus('REVIEW');
+                setActiveRoute('home');
+              }}
+            >
+              Rever as sugestões
+            </Button>
+          </div>
+        </FormSection>
+      )}
 
       <FormSection title="Mês e cartões" data-ref="CFG-13">
         <FormRow label="Dia em que o mês começa">

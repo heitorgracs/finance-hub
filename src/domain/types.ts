@@ -132,6 +132,10 @@ export interface Transaction {
   bucketId: string | null;
   tagIds: string[];
   installment?: TransactionInstallment;
+  /** The bank's category code, as Pluggy sends it. Only suggests a tag; see `bankCategories.ts`. */
+  bankCategory?: string;
+  /** Who received it, when the description does not say. Pluggy knows it for some Pix. */
+  bankPayee?: string;
   isInternalTransfer: boolean;
   isHiddenFromReports: boolean;
   cashFlowCategory?: CashFlowCategory;
@@ -365,6 +369,11 @@ export interface FinanceState {
   recurrences: RecurringTemplate[];
   /** Keys of the suggested recurrences the user refused. */
   dismissedRecurrences?: string[];
+  /**
+   * The first-connection setup: open, left for later, opened again by hand or finished.
+   * Absent if never offered.
+   */
+  setup?: 'PENDING' | 'LATER' | 'REVIEW' | 'DONE';
   b3Positions: B3Position[];
   b3Dividends: B3DividendEvent[];
   debts: DebtContract[];

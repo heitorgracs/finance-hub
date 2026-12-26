@@ -1,3 +1,5 @@
+import type { TagSuggestion } from '../domain/bankCategories';
+import { applySetup, type SetupChoices } from '../domain/setup';
 import React, {
   createContext,
   useCallback,
@@ -250,6 +252,11 @@ export interface FinanceContextValue extends UpdatesApi {
   updateTransaction: (id: string, patch: TransactionPatch) => void;
   deleteTransaction: (id: string) => void;
   splitTransaction: (id: string, parts: SplitPartInput[]) => void;
+  applyTagSuggestions: (groups: TagSuggestion[]) => void;
+  /** Opens the first setup again, or leaves it for later. */
+  setSetupStatus: (status: NonNullable<FinanceState['setup']>) => void;
+  /** Saves every choice of the setup at once. False when nothing was saved. */
+  confirmSetup: (choices: SetupChoices) => Promise<boolean>;
   bulkUpdateTransactions: (
     ids: string[],
     patch: TransactionPatch
@@ -1134,6 +1141,76 @@ export function FinanceProvider({
         title: `${ids.length} transações atualizadas`,
         variant: 'success',
       });
+    },
+    [provider, pushToast]
+  );
+
+  const setSetupStatus = useCallback((setup: NonNullable<FinanceState['setup']>) => {
+    setState((prev) => ({ ...prev, setup }));
+  }, []);
+
+  const confirmSetup = useCallback(
+    async (choices: SetupChoices): Promise<boolean> => {
+      try {
+        if (backendOnlineRef.current && provider.applySetupApi) {
+          showServerState((await provider.applySetupApi(choices)).state);
+        } else {
+          setState(applySetup(stateRef.current, choices, makeId));
+        }
+        pushToast({ title: 'Escolhas gravadas', variant: 'success' });
+        return true;
+      } catch (err) {
+        pushToast({
+          title: 'Nada foi gravado',
+          description: err instanceof Error ? err.message : 'Tente de novo.',
+          variant: 'error',
+        });
+        return false;
+      }
+    },
+    [provider, pushToast, showServerState]
+  );
+
+  const applyTagSuggestions = useCallback(
+    (groups: TagSuggestion[]) => {
+      const known = new Map(stateRef.current.transactions.map((tx) => [tx.id, tx]));
+      // A bucket already chosen stays
+      const changes = groups.flatMap(({ tagId, bucketId, transactionIds }) => {
+        const ids = transactionIds.filter((id) => known.has(id));
+        const free = ids.filter((id) => bucketId && !known.get(id)!.bucketId);
+        const kept = ids.filter((id) => !free.includes(id));
+        return [
+          { ids: free, patch: { tagIds: [tagId], bucketId } as TransactionPatch },
+          { ids: kept, patch: { tagIds: [tagId] } as TransactionPatch },
+        ].filter((change) => change.ids.length > 0);
+      });
+      const patches = new Map(changes.flatMap(({ ids, patch }) => ids.map((id) => [id, patch] as const)));
+      if (patches.size === 0) return;
+
+      const save = backendOnlineRef.current ? provider.bulkUpdateTransactionsApi?.bind(provider) : undefined;
+      (save ? setSavedState : setState)((prev) => {
+        const bucketMap = new Map(prev.buckets.map((b) => [b.id, b]));
+        return {
+          ...prev,
+          transactions: prev.transactions.map((tx) => {
+            const patch = patches.get(tx.id);
+            return patch ? applyUserPatch(tx, patch, bucketMap) : tx;
+          }),
+        };
+      });
+      const done = () =>
+        pushToast({
+          title: patches.size === 1 ? '1 gasto classificado' : `${patches.size} gastos classificados`,
+          variant: 'success',
+        });
+      if (!save) return done();
+      void Promise.all(changes.map(({ ids, patch }) => save(ids, patch))).then(done, (err: unknown) =>
+        pushToast({
+          title: 'Falha ao salvar no banco local',
+          description: err instanceof Error ? err.message : 'Erro ao salvar as tags.',
+          variant: 'error',
+        })
+      );
     },
     [provider, pushToast]
   );
@@ -2296,6 +2373,11 @@ export function FinanceProvider({
           }.`,
           variant: 'success',
         });
+        // A new database has no CDI, and savings cannot be estimated without it. If it fails, the
+        // connection still stands and the button in Investimentos stays there.
+        if (result.state.benchmarks.length === 0 && provider.syncBenchmarks) {
+          await provider.syncBenchmarks().then((r) => showServerState(r.nextState), () => undefined);
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Erro ao conectar instituição.';
         pushToast({
@@ -2603,6 +2685,9 @@ export function FinanceProvider({
       updateTransaction,
       deleteTransaction,
       splitTransaction,
+      applyTagSuggestions,
+      setSetupStatus,
+      confirmSetup,
       bulkUpdateTransactions,
       bulkDeleteTransactions,
       toggleInternalTransfer,
@@ -2694,6 +2779,9 @@ export function FinanceProvider({
       updateTransaction,
       deleteTransaction,
       splitTransaction,
+      applyTagSuggestions,
+      setSetupStatus,
+      confirmSetup,
       bulkUpdateTransactions,
       bulkDeleteTransactions,
       toggleInternalTransfer,

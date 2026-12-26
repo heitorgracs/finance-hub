@@ -22,7 +22,7 @@ function getHeadline(tab: SettingsTab, state: FinanceState): string {
   if (tab === 'regras') {
     const on = state.rules.filter((rule) => rule.enabled).length;
     if (on === 0) return 'Nenhuma regra ativa.';
-    return on === 1 ? 'Uma regra classifica seus lançamentos.' : `${on} regras classificam seus lançamentos.`;
+    return on === 1 ? 'Uma regra classifica\nseus lançamentos.' : `${on} regras classificam\nseus lançamentos.`;
   }
   const failed = state.connections.filter((c) => c.status === 'LOGIN_ERROR');
   if (failed.length > 0) return `Entre de novo em ${failed.map((c) => c.institutionName).join(' e ')}.`;

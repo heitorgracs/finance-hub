@@ -18,8 +18,9 @@ import {
 import { DEFAULT_FILTERS, getFacets, matchesFilters, type TxFilters } from '../domain/transactionFacets';
 import { todayIso } from '../domain/localDate';
 import { getMonthName, getMonthTitle } from '../domain/narrative';
+import { countSuggested, getTagSuggestions } from '../domain/bankCategories';
 import { matchesCode, parseCodeSearch } from '../domain/transactionCodes';
-import { getReviewSentence, getTransactionsStory, sumFlows } from '../domain/stories/accounts';
+import { getReviewSentence, getTransactionsStory, sumFlows, type StoryPart } from '../domain/stories/accounts';
 import { useFinance } from '../store/FinanceContext';
 import { cn, formatBRL, formatMonthShort } from '../utils/format';
 import { Story, type StoryFigure } from '../components/accounts/Story';
@@ -29,6 +30,7 @@ import { RecurrenceFormModal, type RecurrenceTarget } from '../components/transa
 import { getRecurrenceSuggestions, getRecurrenceSummary, getRecurrenceViews } from '../domain/recurrences';
 import { RecurrencePanel } from '../components/transactions/RecurrencePanel';
 import { SplitTransactionModal } from '../components/transactions/SplitTransactionModal';
+import { TagSuggestionsModal } from '../components/transactions/TagSuggestionsModal';
 import { TransactionFilters } from '../components/transactions/TransactionFilters';
 import { TransactionFormModal } from '../components/transactions/TransactionFormModal';
 import { ROW_GRID, TransactionRow } from '../components/transactions/TransactionRow';
@@ -38,7 +40,6 @@ import { TipContent } from '../components/ui/HoverTip';
 import { InlineSelect } from '../components/ui/InlineSelect';
 import { SegmentedControl } from '../components/ui/MotionPrimitives';
 import { PageHeader } from '../components/ui/PageHeader';
-import { MonthTimeline } from '../components/ui/MonthTimeline';
 
 type TxTab = 'history' | 'recurrence';
 type SortField = 'date' | 'description' | 'amount';
@@ -83,6 +84,9 @@ export function TransactionsPage() {
   const [splitting, setSplitting] = useState<Transaction | null>(null);
   const [recurrenceOpen, setRecurrenceOpen] = useState<RecurrenceTarget | null>(null);
   const [propagationOpen, setPropagationOpen] = useState(false);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const tagSuggestions = useMemo(() => getTagSuggestions(state), [state]);
+  const suggestedCount = countSuggested(tagSuggestions);
   const tableTop = useRef<HTMLDivElement>(null);
 
   const patchFilters = useCallback(
@@ -331,6 +335,20 @@ export function TransactionsPage() {
 
   const reviewing = filters.needsReview;
 
+  const fixedDetail: StoryPart[] = [];
+  if (fixed.income > 0 && fixed.expense > 0) {
+    fixedDetail.push('Entram ', { figure: 'fixedIn', amount: fixed.income }, ' que se repetem. ');
+  }
+  if (fixed.bills > 0 && fixed.left > 0) {
+    fixedDetail.push(
+      `${fixed.paid} de ${fixed.bills} contas já ${fixed.paid === 1 ? 'foi paga' : 'foram pagas'}. ${fixed.bills - fixed.paid === 1 ? 'Falta' : 'Faltam'} cerca de `,
+      { figure: 'left', amount: fixed.left },
+      '.'
+    );
+  } else if (fixed.bills > 0) {
+    fixedDetail.push('Todas as contas já foram pagas.');
+  }
+
   return (
     <div>
       <PageHeader
@@ -350,19 +368,11 @@ export function TransactionsPage() {
               headline
               masked={masked}
               parts={
-                fixed.expense === 0
-                  ? fixed.income > 0
-                    ? [`Em ${getMonthName(selectedMonth)} entram `, { figure: 'fixedIn', amount: fixed.income }, ' que se repetem.']
-                    : ['Nada se repete neste mês.']
+                fixed.expense > 0
+                  ? [`Em ${getMonthName(selectedMonth)} saem `, { figure: 'fixedOut', amount: fixed.expense }, '\nem contas que se repetem.']
                   : fixed.income > 0
-                  ? [
-                      `Em ${getMonthName(selectedMonth)} entram `,
-                      { figure: 'fixedIn', amount: fixed.income },
-                      ' e saem ',
-                      { figure: 'fixedOut', amount: fixed.expense },
-                      ' que se repetem.',
-                    ]
-                  : [`Em ${getMonthName(selectedMonth)} saem `, { figure: 'fixedOut', amount: fixed.expense }, ' que se repetem.']
+                    ? [`Em ${getMonthName(selectedMonth)} entram `, { figure: 'fixedIn', amount: fixed.income }, '\nque se repetem.']
+                    : ['Nada se repete\nneste mês.']
               }
             />
           )
@@ -374,24 +384,30 @@ export function TransactionsPage() {
             recurring.suggestions.length > 0
               ? 'Confirme as que fazem parte do seu mês. Nada entra sem a sua resposta.'
               : 'O app avisa aqui quando algo se repete por três meses. Você também pode cadastrar.'
-          ) : fixed.bills === 0 ? null : fixed.left > 0 ? (
-            <Story
-              masked={masked}
-              parts={[
-                `${fixed.paid} de ${fixed.bills} já ${fixed.paid === 1 ? 'foi paga' : 'foram pagas'}. ${fixed.bills - fixed.paid === 1 ? 'Falta' : 'Faltam'} cerca de `,
-                { figure: 'left', amount: fixed.left },
-                '.',
-              ]}
-            />
           ) : (
-            'Todas já foram pagas.'
+            fixedDetail.length > 0 && <Story masked={masked} parts={fixedDetail} />
           )
         }
-        aside={
-          <div className="flex w-full min-w-0 flex-col gap-3 sm:items-end">
-            <MonthTimeline />
+        tools={
+          <>
+            <SegmentedControl<TxTab>
+              data-ref="TRA-04"
+              layoutId="tx-tab"
+              size="sm"
+              value={activeTab}
+              onChange={setActiveTab}
+              options={[
+                { value: 'history', label: 'Histórico' },
+                {
+                  value: 'recurrence',
+                  label: 'Recorrência',
+                  badge: recurring.suggestions.length > 0 ? recurring.suggestions.length : undefined,
+                },
+              ]}
+            />
             {activeTab === 'history' ? (
               <Button
+                className="ml-auto"
                 variant="primary"
                 data-testid="add-tx-btn" data-ref="TRA-03.a"
                 leftIcon={<Plus className="h-4 w-4" />}
@@ -400,7 +416,7 @@ export function TransactionsPage() {
                 Lançamento manual
               </Button>
             ) : (
-              <div className="flex flex-wrap gap-2">
+              <div className="ml-auto flex flex-wrap gap-2">
                 {recurring.toWrite.length > 1 && (
                   <Button
                     data-ref="TRA-03.b"
@@ -420,25 +436,8 @@ export function TransactionsPage() {
                 </Button>
               </div>
             )}
-          </div>
+          </>
         }
-      />
-
-      <SegmentedControl<TxTab>
-        data-ref="TRA-04"
-        layoutId="tx-tab"
-        size="sm"
-        value={activeTab}
-        onChange={setActiveTab}
-        className="mt-7"
-        options={[
-          { value: 'history', label: 'Histórico' },
-          {
-            value: 'recurrence',
-            label: 'Recorrência',
-            badge: recurring.suggestions.length > 0 ? recurring.suggestions.length : undefined,
-          },
-        ]}
       />
 
       {activeTab === 'recurrence' && (
@@ -463,6 +462,26 @@ export function TransactionsPage() {
               </span>
               <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]">
                 {reviewing ? `Voltar a ${getMonthName(selectedMonth)}` : 'Ver'}
+                <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+              </span>
+            </button>
+          )}
+
+          {suggestedCount > 0 && !reviewing && (
+            <button
+              type="button"
+              data-testid="tx-suggestions-line" data-ref="TRA-18"
+              onClick={() => setSuggestionsOpen(true)}
+              className="group mb-5 flex w-full items-center gap-3 border-y border-[var(--border-subtle)] py-3.5 text-left text-sm transition-colors hover:bg-[var(--bg-subtle)]"
+            >
+              <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-[var(--semantic-expense)]" />
+              <span className="font-medium">
+                {suggestedCount === 1
+                  ? '1 gasto sem tag tem a categoria do banco'
+                  : `${suggestedCount} gastos sem tag têm a categoria do banco`}
+              </span>
+              <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]">
+                Ver tags sugeridas
                 <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
               </span>
             </button>
@@ -703,6 +722,11 @@ export function TransactionsPage() {
       <TransactionFormModal target={formTarget} onClose={() => setFormTarget(null)} />
       <SplitTransactionModal transaction={splitting} onClose={() => setSplitting(null)} />
       <RecurrenceFormModal target={recurrenceOpen} onClose={() => setRecurrenceOpen(null)} />
+      <TagSuggestionsModal
+        open={suggestionsOpen}
+        onClose={() => setSuggestionsOpen(false)}
+        suggestions={tagSuggestions}
+      />
       <PropagationReviewModal
         open={propagationOpen}
         onClose={() => setPropagationOpen(false)}

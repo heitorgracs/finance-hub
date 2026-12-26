@@ -21,7 +21,7 @@ Você precisa do [Node.js](https://nodejs.org) 24 ou mais novo.
    npm start
    ```
 
-4. No navegador, entre em `http://localhost:3001`.
+4. No navegador, entre em `http://financehub.localhost:3001`. Se o seu navegador não abrir esse endereço, use `http://localhost:3001`.
 
 O app abre vazio. Para conhecê-lo antes de conectar um banco, clique em **Ver a demonstração**: são dados inventados, separados dos seus. Em qualquer tela, o botão **?** explica cada parte.
 

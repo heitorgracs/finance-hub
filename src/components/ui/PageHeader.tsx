@@ -10,28 +10,61 @@ export interface PageHeaderProps {
   headline?: React.ReactNode;
   /** At most two short sentences completing it. */
   detail?: React.ReactNode;
-  /** Period selector and the main action. */
+  /** The main action of the screen, when it stands alone. */
   aside?: React.ReactNode;
+  /** Row below: what switches the view on the left, actions on the right. */
+  tools?: React.ReactNode;
   className?: string;
 }
 
-export function PageHeader({ title, code, headline, detail, aside, className }: PageHeaderProps) {
+export function PageHeader({ title, code, headline, detail, aside, tools, className }: PageHeaderProps) {
   return (
     <header
       className={cn('grid grid-cols-[minmax(0,1fr)] gap-x-12 gap-y-5 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start', className)}
     >
       <div className="min-w-0">
-        <h1 className="text-base font-medium tracking-normal text-[var(--text-secondary)]">{title}</h1>
-        {headline && <Headline data-ref={`${code}-01`} className="mt-1.5">{headline}</Headline>}
-        {detail && <Lead data-ref={`${code}-02`} className="mt-3">{detail}</Lead>}
+        {/* The menu already shows the name of the screen */}
+        <h1 className="sr-only">{title}</h1>
+        {headline && (
+          <Headline data-ref={`${code}-01`} className={PAGE_HEADLINE}>
+            {typeof headline === 'string' ? <Phrases text={headline} /> : headline}
+          </Headline>
+        )}
+        {detail && <Lead data-ref={`${code}-02`} className="mt-4">{detail}</Lead>}
       </div>
-      {aside && <div className="flex flex-wrap items-center gap-2 lg:justify-end lg:has-[[data-testid=month-timeline]]:max-w-[360px]">{aside}</div>}
+      {aside && <div className="flex flex-wrap items-center gap-2 lg:justify-end">{aside}</div>}
+      {tools && <div className="flex flex-wrap items-center gap-2 lg:col-span-2 lg:mt-3">{tools}</div>}
     </header>
   );
 }
 
 const HEADLINE =
   'max-w-[22ch] text-balance text-[clamp(28px,3.4vw,46px)] font-light leading-[1.08] tracking-[-0.03em] text-[var(--text-primary)]';
+
+/** The size every screen opens with. */
+export const PAGE_HEADLINE = 'max-w-[28ch] text-[clamp(28px,4vw,54px)] leading-[1.06]';
+
+/** One stretch of a headline that stays together. */
+export const HeadlineLine = ({ children }: { children: React.ReactNode }) => (
+  <span className="inline-block text-balance">{children}</span>
+);
+
+/** Breaks only after a comma or where the text says so; amounts never split. */
+export function Phrases({ text }: { text: string }) {
+  return (
+    <>
+      {text
+        .replace(/R\$ /g, 'R$\u00a0')
+        .split(/(?<=,) |\n/)
+        .map((part, i) => (
+          <React.Fragment key={i}>
+            {i > 0 && ' '}
+            <HeadlineLine>{part}</HeadlineLine>
+          </React.Fragment>
+        ))}
+    </>
+  );
+}
 
 export function Headline({
   as: Tag = 'p',

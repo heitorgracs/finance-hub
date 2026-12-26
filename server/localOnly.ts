@@ -1,6 +1,9 @@
 import type { NextFunction, Request, Response } from 'express';
 
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+/** Easy to remember, and browsers send any name ending in `.localhost` to this computer. */
+export const APP_HOST = 'financehub.localhost';
+
+const LOCAL_HOSTS = new Set([APP_HOST, 'localhost', '127.0.0.1', '[::1]']);
 
 function isLocalUrl(url: string): boolean {
   try {

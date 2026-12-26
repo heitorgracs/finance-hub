@@ -18,6 +18,8 @@ export interface UpdateInfo {
   id: string;
   label?: string;
   warnings: string[];
+  /** History brought by a new connection: it is on record, but nothing in it is news. */
+  isFirstLoad?: boolean;
 }
 
 export const HISTORY_SCHEMA = `
@@ -125,11 +127,11 @@ export function recordHistory(
     | undefined;
   const warnings = [...new Set([...(known ? (JSON.parse(known.warnings) as string[]) : []), ...update.warnings])];
   db.prepare(
-    `INSERT INTO sync_updates (id, created_at, label, warnings, seen_at) VALUES (?, ?, ?, ?, NULL)
+    `INSERT INTO sync_updates (id, created_at, label, warnings, seen_at) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        warnings = excluded.warnings,
        seen_at = CASE WHEN ? > 0 THEN NULL ELSE seen_at END`
-  ).run(update.id, now, update.label ?? null, JSON.stringify(warnings), news);
+  ).run(update.id, now, update.label ?? null, JSON.stringify(warnings), update.isFirstLoad ? now : null, news);
 }
 
 interface EventRow {

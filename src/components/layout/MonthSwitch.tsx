@@ -1,22 +1,23 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { getMonthTimeline } from '../../domain/timeline';
 import { useFinance } from '../../store/FinanceContext';
 import { cn } from '../../utils/format';
 import { useHoverTip } from '../ui/HoverTip';
 import { EASE_OUT_EXPO } from '../ui/MotionPrimitives';
-import { MonthTimeline, formatPeriod } from '../ui/MonthTimeline';
-import { useTimelineView } from '../ui/timelineView';
+import type { RouteId } from '../../domain/types';
+import { MonthPanel, formatPeriod } from './MonthPanel';
 
 const ARROW =
   'inline-flex h-10 w-9 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] disabled:opacity-30';
-const PANEL_WIDTH = 420;
+const PANEL_WIDTH = 440;
+/** The screens that tell the story of a month. */
+const WITH_MONTH: readonly RouteId[] = ['home', 'budget', 'transactions', 'investments', 'yields', 'tags'];
 
-/** The month in the top menu, while the timeline of the page is out of sight. */
+/** The month of the whole app, always at hand in the top menu. */
 export function MonthSwitch() {
-  const view = useTimelineView();
   const { state, selectedMonth, periodStart, setPeriod, activeRoute } = useFinance();
   const { hide } = useHoverTip();
   const reduced = useReducedMotion();
@@ -25,14 +26,11 @@ export function MonthSwitch() {
   const box = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const shown = view?.away ?? false;
-  const ranges = view?.ranges ?? false;
-  const months = useMemo(() => getMonthTimeline(state, selectedMonth).map((m) => m.month), [state, selectedMonth]);
-  const at = months.indexOf(selectedMonth);
+  const shown = WITH_MONTH.includes(activeRoute);
+  const ranges = activeRoute === 'home';
+  const months = useMemo(() => getMonthTimeline(state, selectedMonth), [state, selectedMonth]);
+  const at = months.findIndex((m) => m.month === selectedMonth);
 
-  useEffect(() => {
-    if (!shown) setOpen(false);
-  }, [shown]);
   useEffect(() => setOpen(false), [activeRoute]);
 
   useLayoutEffect(() => {
@@ -62,7 +60,7 @@ export function MonthSwitch() {
   }, [open]);
 
   const go = (step: number) => {
-    const month = months[at + step];
+    const month = months[at + step]?.month;
     if (month) setPeriod(month, month);
   };
   const label = formatPeriod(ranges ? (periodStart ?? selectedMonth) : selectedMonth, selectedMonth);
@@ -94,11 +92,14 @@ export function MonthSwitch() {
               aria-expanded={open}
               onClick={() => setOpen((prev) => !prev)}
               className={cn(
-                'h-10 min-w-[8.75rem] whitespace-nowrap rounded-full px-1 text-center text-sm font-semibold tabular-nums',
-                open && 'underline underline-offset-4'
+                'inline-flex h-10 min-w-[9.25rem] items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-1 text-sm font-semibold tabular-nums'
               )}
             >
-              {label}
+              <span data-testid="period-title" aria-live="polite">{label}</span>
+              <ChevronDown
+                aria-hidden
+                className={cn('h-3.5 w-3.5 text-[var(--text-secondary)] transition-transform', open && 'rotate-180')}
+              />
             </button>
             <button
               type="button"
@@ -128,14 +129,15 @@ export function MonthSwitch() {
               transition={{ duration: reduced ? 0 : 0.18, ease: EASE_OUT_EXPO }}
               style={{ position: 'fixed', width: PANEL_WIDTH, ...place }}
               className="z-40 rounded-[18px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-5 pb-3 pt-3 shadow-[var(--shadow-popover)]"
-              onClick={(e) => {
-                // A choice made with the mouse is the end of it; the arrow keys keep looking
-                if (e.detail === 0 || !(e.target as Element).closest('button')) return;
-                hide();
-                setOpen(false);
-              }}
             >
-              <MonthTimeline ranges={ranges} inMenu />
+              <MonthPanel
+                months={months}
+                ranges={ranges}
+                onPicked={() => {
+                  hide();
+                  setOpen(false);
+                }}
+              />
             </motion.div>
           )}
         </AnimatePresence>,

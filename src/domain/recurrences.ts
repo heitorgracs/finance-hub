@@ -79,15 +79,21 @@ export function getPayeeText(description: string): string {
 /** Banks cut long names at different lengths, so the first words are what stays the same. */
 const getPayeeKey = (text: string) => text.split(' ').slice(0, 3).join(' ');
 
-function getPayeeName(tx: Transaction): string {
+function getPayeeWords(tx: Transaction): string[] {
   const raw = tx.description
     .replace(/^\s*pagamento\s+(com\s+qr\s+pix|com\s+pix|de\s+conta|de\s+boleto)\s+/i, '')
-    .replace(/^\s*pix\s+enviado\s+(para\s+)?/i, '')
+    .replace(/^\s*pix\s+(enviado\s+(para\s+)?|recebido\s+(de\s+)?)/i, '')
     .replace(/^\s*[a-z]{2,4}\s*\*\s*/i, '')
     .replace(/\b(s[./ ]{0,2}a\.?|ltda\.?|holding|me)(?=\s|$)/gi, ' ');
-  const words = raw.trim().split(/\s+/).filter(Boolean).slice(0, 3);
-  return words.map((w) => (w.length <= 3 ? w : w[0].toUpperCase() + w.slice(1).toLowerCase())).join(' ') || tx.description;
+  return raw
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => (w.length <= 3 ? w : w[0].toUpperCase() + w.slice(1).toLowerCase()));
 }
+
+const getPayeeName = (tx: Transaction) => getPayeeWords(tx).slice(0, 3).join(' ') || tx.description;
+export const getFullPayeeName = (tx: Transaction) => getPayeeWords(tx).join(' ') || tx.description;
 
 function getPayments(state: FinanceState, months: string[], today: string, type: 'INCOME' | 'EXPENSE'): Payment[] {
   return months.flatMap((month) =>

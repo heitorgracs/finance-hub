@@ -29,20 +29,11 @@ export interface TimelineMonth {
   yieldForecast: number;
 }
 
-/** What a column stands for: positive above the line, negative below it. */
-export const getColumnValue = (m: TimelineMonth): number => (m.phase === 'future' ? -m.billsTotal : m.result);
+/** Saved and invested, less what came back from either. */
+export const getPutAside = (m: Pick<TimelineMonth, 'saved' | 'invested'>): number => round2(m.saved + m.invested);
 
 /**
- * Largest amount drawn to scale. One month far beyond all the others would flatten them, so
- * it is cut a little above the second largest, and the screen marks the cut.
- */
-export function getTimelineCap(months: readonly TimelineMonth[]): number {
-  const [first = 0, second = 0] = months.map((m) => Math.abs(getColumnValue(m))).sort((a, b) => b - a);
-  return second > 0 && first > second * 3 ? second * 1.5 : first;
-}
-
-/**
- * Every month with something to tell, oldest first: what is left of the months lived, and the
+ * Every month with something to tell, oldest first: what became of the months lived, and the
  * card bills already known of the months ahead. `selected` is always there, even when empty.
  */
 export function getMonthTimeline(

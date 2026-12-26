@@ -1,16 +1,30 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { APP_HOST } from './server/localOnly.ts';
+
+/** The address to open, in place of the technical ones. */
+const showAddress: Plugin = {
+  name: 'finance-hub-address',
+  configureServer(server) {
+    server.printUrls = () => {
+      const address = server.httpServer?.address();
+      const port = address && typeof address === 'object' ? address.port : server.config.server.port;
+      server.config.logger.info(`\n  Finance Hub: http://${APP_HOST}:${port}\n`);
+    };
+  },
+};
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), showAddress],
   // For the test suites. The demonstration of the app is another thing: src/data/demoSession.ts.
   define: { __FINANCE_HUB_DEMO__: JSON.stringify(process.env.FINANCE_HUB_DEMO === '1') },
   // The test servers run at the same time and must not share the dependency cache.
   cacheDir: process.env.FINANCE_HUB_VITE_CACHE_DIR || undefined,
   server: {
     port: 5173,
-    strictPort: false,
+    // Another port would be another address, and the one people know would open nothing
+    strictPort: true,
     // The dev server serves the project folder: the user's data is not part of the app
     fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/*.db', '**/*.db-*', '**/*.xlsx', '**/*.local.*'] },
     proxy: {

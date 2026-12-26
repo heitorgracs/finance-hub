@@ -1,7 +1,8 @@
 import React, { useMemo } from 'react';
 import { useTweened } from '../../hooks/useTweened';
 import { formatBRL } from '../../utils/format';
-import { InlineFigure } from '../ui/PageHeader';
+import { splitLines } from '../../domain/narrative';
+import { HeadlineLine, InlineFigure } from '../ui/PageHeader';
 import { usePressTip } from './hooks';
 
 type Part = string | { value: string; amount: number };
@@ -13,19 +14,37 @@ export interface SentenceFigure {
   testId?: string;
 }
 
-/** A sentence whose figures count up and explain themselves. */
-export function Sentence({
-  parts,
-  figures = {},
-  plain = false,
-  masked,
-}: {
+interface SentenceProps {
   parts: Part[];
   figures?: Partial<Record<string, SentenceFigure>>;
   /** For large type: figures without the underline. */
   plain?: boolean;
   masked: boolean;
-}) {
+}
+
+/** A sentence whose figures count up and explain themselves. */
+export function Sentence(props: SentenceProps) {
+  return props.plain ? <SentenceLines {...props} /> : <SentenceText {...props} />;
+}
+
+function SentenceLines(props: SentenceProps) {
+  // The same lines while the sentence is the same: a new list would restart the count
+  const lines = useMemo(() => splitLines(props.parts), [props.parts]);
+  return (
+    <>
+      {lines.map((parts, i) => (
+        <React.Fragment key={i}>
+          {i > 0 && ' '}
+          <HeadlineLine>
+            <SentenceText {...props} parts={parts} />
+          </HeadlineLine>
+        </React.Fragment>
+      ))}
+    </>
+  );
+}
+
+function SentenceText({ parts, figures = {}, plain = false, masked }: SentenceProps) {
   const { bind, press, hide } = usePressTip();
   const target = useMemo(
     () => new Map(parts.flatMap((p) => (typeof p === 'string' ? [] : [[p.value, p.amount] as const]))),

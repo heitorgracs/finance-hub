@@ -7,8 +7,8 @@ import { UnassignedList } from '../components/budget/UnassignedList';
 import { useExplain } from '../components/budget/useExplain';
 import { Button } from '../components/ui/DataTableControls';
 import { TipContent, useHoverTip, type TipRow } from '../components/ui/HoverTip';
-import { AnimatedCurrency } from '../components/ui/MotionPrimitives';
 import { InlineFigure, PageHeader } from '../components/ui/PageHeader';
+import { Sentence } from '../components/wealth';
 import { getBucketProgress, getCreditCardInvoices, type BucketProgressItem } from '../domain/calculations';
 import { todayIso } from '../domain/localDate';
 import {
@@ -30,7 +30,6 @@ import type { BudgetBucket } from '../domain/types';
 import { useTweened } from '../hooks/useTweened';
 import { useFinance } from '../store/FinanceContext';
 import { formatBRL, formatDateBR } from '../utils/format';
-import { MonthTimeline } from '../components/ui/MonthTimeline';
 
 const FIGURE_COLORS = {
   spent: 'var(--semantic-expense)',
@@ -230,6 +229,7 @@ export function BudgetPage() {
     );
   };
 
+  const headline = useMemo(() => getBudgetHeadline(progress, today), [progress, today]);
   const sentence = getBudgetSentence(progress, card, today);
   const renderRow = (item: BucketProgressItem) => (
     <BucketRow
@@ -257,13 +257,7 @@ export function BudgetPage() {
       <PageHeader
         title="Orçamento"
         code="ORC"
-        headline={getBudgetHeadline(progress, today).map((part, i) =>
-          typeof part === 'string' ? (
-            part
-          ) : (
-            <AnimatedCurrency key={i} value={part.amount} masked={masked} className="whitespace-nowrap font-normal" />
-          )
-        )}
+        headline={<Sentence plain masked={masked} parts={headline} />}
         detail={sentence.map((part, i) => {
           if (typeof part === 'string') return i > 0 && /^[.,:]/.test(part) ? part.slice(1) : part;
           const next = sentence[i + 1];
@@ -294,9 +288,6 @@ export function BudgetPage() {
             </span>
           );
         })}
-        aside={
-          <MonthTimeline />
-        }
       />
 
       {spending.length > 0 && (

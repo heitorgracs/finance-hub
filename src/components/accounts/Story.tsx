@@ -2,7 +2,8 @@ import React, { useMemo } from 'react';
 import type { StoryPart } from '../../domain/stories/accounts';
 import { useTweened } from '../../hooks/useTweened';
 import { cn, formatBRL } from '../../utils/format';
-import { InlineFigure } from '../ui/PageHeader';
+import { splitLines } from '../../domain/narrative';
+import { HeadlineLine, InlineFigure } from '../ui/PageHeader';
 import { useInfoTip } from './useInfoTip';
 
 export interface StoryFigure {
@@ -25,7 +26,28 @@ export interface StoryProps {
 }
 
 /** A sentence whose numbers count up to their value and explain themselves. */
-export function Story({ parts, figures = {}, masked, headline }: StoryProps) {
+export function Story(props: StoryProps) {
+  return props.headline ? <StoryLines {...props} /> : <StoryText {...props} />;
+}
+
+function StoryLines(props: StoryProps) {
+  // The same lines while the sentence is the same: a new list would restart the count
+  const lines = useMemo(() => splitLines(props.parts), [props.parts]);
+  return (
+    <>
+      {lines.map((parts, i) => (
+        <React.Fragment key={i}>
+          {i > 0 && ' '}
+          <HeadlineLine>
+            <StoryText {...props} parts={parts} />
+          </HeadlineLine>
+        </React.Fragment>
+      ))}
+    </>
+  );
+}
+
+function StoryText({ parts, figures = {}, masked, headline }: StoryProps) {
   const { info, action } = useInfoTip();
   const key = JSON.stringify(parts.map((p) => (typeof p === 'string' ? 0 : [p.figure, p.amount])));
   // The sentence is rebuilt on every render; the animation restarts only when a number changes

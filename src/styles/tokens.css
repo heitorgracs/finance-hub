@@ -214,24 +214,13 @@ textarea:focus-visible {
   }
 }
 
-/* A column of the month timeline: it can grow up or down from its line */
-.fh-column {
-  transition:
-    height var(--pace-change) cubic-bezier(0.37, 0, 0.63, 1),
-    top var(--pace-change) cubic-bezier(0.37, 0, 0.63, 1),
-    background-color 260ms ease,
-    border-color 260ms ease;
-}
-.fh-timeline {
-  scrollbar-width: none;
-  mask-image: linear-gradient(to right, transparent, #000 14px calc(100% - 14px), transparent);
-}
-.fh-timeline::-webkit-scrollbar {
-  display: none;
+/* What a month put aside, in the month panel */
+.fh-aside {
+  transition: width var(--pace-change) cubic-bezier(0.37, 0, 0.63, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .fh-column,
+  .fh-aside,
   .fh-grow {
     transition: none;
   }

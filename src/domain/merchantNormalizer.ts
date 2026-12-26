@@ -4,6 +4,17 @@ import type { MerchantMemoryEntry, TransactionType } from './types';
  * Normalizes a bank/card transaction description into a stable merchant key
  * for smart classification memory and sibling matching.
  */
+const HOW_IT_WAS_PAID = new Set(
+  ('deb debito cred credito pix qr cod codigo din dinamico est estatico ted doc tev boleto pagamento pagto pgto pag compra cartao ' +
+    'transferencia transf enviado enviada recebido recebida envio conta saque internet chave aut auto de com por para via').split(' ')
+);
+
+/** "DEB PIX QR COD" says how it was paid and not to whom. */
+export function hasNoPayee(description: string): boolean {
+  const words = description.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().match(/[a-z]{2,}/g) ?? [];
+  return words.every((word) => HOW_IT_WAS_PAID.has(word));
+}
+
 export function normalizeMerchantKey(description: string): string {
   if (!description) return '';
 
