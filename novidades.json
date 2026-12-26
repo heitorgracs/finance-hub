@@ -1,0 +1,18 @@
+[
+  {
+    "version": "1.1.0",
+    "date": "2026-12-26",
+    "items": [
+      "O app avisa quando há uma versão nova e se atualiza sozinho, com um clique",
+      "Avisos e pendências reunidos no menu das suas iniciais",
+      "Nome do cofrinho editável na pré-configuração",
+      "Filtro de meses no menu, com o ano em um painel",
+      "Manual de utilização, com imagens"
+    ]
+  },
+  {
+    "version": "1.0.0",
+    "date": "2026-12-25",
+    "items": ["Primeira versão"]
+  }
+]

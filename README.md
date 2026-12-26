@@ -127,13 +127,19 @@ O [manual de utilização](manual/README.md) explica cada tela, com imagens, uma
 
 - **Onde ficam:** em `data/finance-hub.db`, só no seu computador. O app só responde a este computador.
 - **Backup:** `npm run backup` guarda uma cópia em `data/backups/`. Para voltar a ela, feche o app e use `npm run backup:restore -- <arquivo.db>`.
-- **O que sai do computador:** só os pedidos à Pluggy, à Binance, ao Banco Central e ao Yahoo Finance, que informam CDI, Ibovespa e cotações.
+- **O que sai do computador:** só os pedidos à Pluggy, à Binance, ao Banco Central e ao Yahoo Finance, que informam CDI, Ibovespa e cotações, e ao GitHub, para saber se há versão nova. Esse último pode ser desligado.
 
 ## Atualizar o app
 
-Antes de começar, guarde uma cópia dos seus dados com `npm run backup` e feche o app com `Ctrl + C` no terminal dele.
+O app se atualiza sozinho. Quando há uma versão nova, ele avisa e mostra o que muda. Clique em **Atualizar agora**: ele guarda uma cópia dos seus dados, baixa a versão nova e abre de novo. Se algo falhar, volta para a versão anterior.
 
-**Se você baixou com o Git**, abra um terminal na pasta do app e rode:
+Para verificar na hora, vá em **Configurações › Preferências e conexões › Versão do app**.
+
+### Versão 1.0.0
+
+A primeira versão ainda não se atualiza. Quem está nela faz isto uma vez só. Antes, rode `npm run backup` e feche o app com `Ctrl + C`.
+
+**Se você baixou com o Git**, na pasta do app:
 
 ```
 git pull
@@ -141,16 +147,7 @@ npm install
 npm start
 ```
 
-O `git pull` não mexe na pasta `data/`, com os seus dados, nem no `.env`, com as suas chaves.
-
-**Se você baixou o ZIP:**
-
-1. No GitHub, baixe a versão nova em **Code › Download ZIP** e extraia em outra pasta.
-2. Copie a pasta `data/` e o arquivo `.env` da pasta antiga para a nova.
-3. Abra um terminal na pasta nova e rode `npm install` e `npm start`.
-4. Confira se os seus dados aparecem. Só então apague a pasta antiga.
-
-Se a tela continuar igual, recarregue a página com `F5`.
+**Se você baixou o ZIP**, baixe o novo, extraia em outra pasta, copie para ela a pasta `data/` e o arquivo `.env` da antiga e rode `npm install` e `npm start`. Só apague a pasta antiga depois de conferir seus dados.
 
 ## Se algo der errado
 

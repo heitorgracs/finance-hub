@@ -9,6 +9,7 @@ import { PluggyLinkExistingItem } from '../integrations/PluggyLinkExistingItem';
 import { Button } from '../ui/DataTableControls';
 import { InlineSelect } from '../ui/InlineSelect';
 import { AccountingAuditCard } from './AccountingAuditCard';
+import { AppVersionSettings } from './AppVersionSettings';
 import { FormRow, FormSection, Switch } from './FormSection';
 
 const CATEGORY_LABELS: Record<PluggyItemConnection['category'], string> = {
@@ -247,6 +248,8 @@ export function PreferenceSettings() {
       </FormSection>
 
       <AccountingAuditCard state={state} privacyMode={privacyMode} />
+
+      <AppVersionSettings />
 
       <FormSection
         title="Dados neste computador"

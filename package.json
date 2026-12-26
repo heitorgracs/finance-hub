@@ -1,10 +1,10 @@
 {
   "name": "finance-hub",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "scripts": {
-    "start": "vite build && node --import tsx server/index.ts --app",
+    "start": "node server/start.ts",
     "backup": "node --import tsx server/backupCli.ts create",
     "backup:restore": "node --import tsx server/backupCli.ts restore"
   },

@@ -22,6 +22,7 @@ import { normalizeMerchantKey } from '../src/domain/merchantNormalizer.ts';
 import { applySetup, SetupError, type SetupChoices } from '../src/domain/setup.ts';
 import {
   addB3ImportLog,
+  closeDb,
   clearMockDataForRealTransition,
   deletePluggyItemRecord,
   getDb,
@@ -54,6 +55,8 @@ import { applyLatestQuotes, fetchLatestQuotes, hasExchangeQuote } from './quotes
 import { parseB3XlsxBuffer } from './b3XlsxParser.ts';
 import { todayIso } from '../src/domain/localDate.ts';
 import { backupRealData } from './backup.ts';
+import { UPDATE_EXIT_CODE } from './updateFiles.ts';
+import { getVersionInfo, startUpdate } from './updateService.ts';
 import { MAX_COFRINHO_NAME, cofrinhoKey, getNameOwner, isReportedByBank, renameCofrinho } from '../src/domain/cofrinhos.ts';
 import {
   joinCofrinhos,
@@ -402,6 +405,21 @@ app.get('/api/health', (_req: Request, res: Response) => {
     binanceConfigured: isBinanceConfigured(),
     sandbox,
   });
+});
+
+// The version of the app and the newer one, if any
+app.get('/api/app/version', async (_req: Request, res: Response) => {
+  res.json(await getVersionInfo());
+});
+app.post('/api/app/version/check', async (_req: Request, res: Response) => {
+  res.json(await getVersionInfo(true));
+});
+app.post('/api/app/update', async (_req: Request, res: Response) => {
+  const info = await startUpdate(() => {
+    closeDb();
+    process.exit(UPDATE_EXIT_CODE);
+  });
+  res.status(202).json(info);
 });
 
 // 2. Load full state + metadata
@@ -1670,12 +1688,17 @@ if (isDirectRun) {
   // `npm start`: one program delivers the built screens and the data. Only dist/ is served.
   const servesApp = process.argv.includes('--app');
   if (servesApp) app.use(express.static(path.resolve(import.meta.dirname, '../dist')));
-  app.listen(PORT, '127.0.0.1', () => {
+  app.listen(PORT, '127.0.0.1', (error?: Error) => {
+    // Express passes it here: another program already uses the port
+    if (error) throw error;
     const { mode } = loadStateWithMeta();
     const { pluggyConfigured, sandbox } = getPluggyStatus();
     console.log(
       `[Finance Hub API] listening on http://127.0.0.1:${PORT} (mode=${mode}, pluggyConfigured=${pluggyConfigured}, sandbox=${sandbox})`
     );
     if (servesApp) console.log(`\nFinance Hub pronto. Abra http://${APP_HOST}:${PORT}\n`);
+    process.send?.('ready');
   });
+  // Opened by server/start.ts: without it nobody would close this program
+  process.on('disconnect', () => process.exit(0));
 }

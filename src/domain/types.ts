@@ -318,6 +318,8 @@ export interface UserPreferences {
   financialMonthStartDay: number;
   creditCardReferenceMode: CreditCardReferenceMode;
   autoClassifyOnSync: boolean;
+  /** Absent means on. */
+  checkForUpdates?: boolean;
 }
 
 export interface MerchantMemoryEntry {

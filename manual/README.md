@@ -16,6 +16,7 @@ As imagens são da demonstração do app: pessoas, valores e lançamentos são i
 - [Tags](#tags)
 - [Configurações](#configurações)
 - [Rotina sugerida](#rotina-sugerida)
+- [Atualizar o app](#atualizar-o-app)
 - [Atalhos](#atalhos)
 - [Palavras que o app usa](#palavras-que-o-app-usa)
 
@@ -190,7 +191,7 @@ Clique nas suas iniciais e em **Configurações**. São três partes:
 
 - **Metas:** informe a sua renda e quanto dela vai para cada balde, em % ou em reais. Quando as entradas do mês passam dessa renda, os limites acompanham.
 - **Regras:** uma regra dá meta e tag a todo lançamento com o mesmo nome. Se duas combinam, vale a primeira da lista.
-- **Preferências e conexões:** bancos conectados, dia em que o mês começa, seu nome e a situação dos dados.
+- **Preferências e conexões:** bancos conectados, dia em que o mês começa, seu nome e a situação dos dados e a versão do app.
 
 ## Rotina sugerida
 
@@ -207,6 +208,16 @@ Clique nas suas iniciais e em **Configurações**. São três partes:
 2. No Orçamento, compare os baldes com os limites e ajuste o que não faz mais sentido.
 3. Se você investe na B3, importe as planilhas novas.
 4. Faça um backup, com `npm run backup`.
+
+## Atualizar o app
+
+![Janela com a versão nova e o que muda](imagens/atualizacao.png)
+
+Quando há uma versão nova, esta janela abre sozinha. **Atualizar agora** faz tudo: guarda uma cópia dos seus dados, baixa, prepara e abre o app de novo. Não feche o terminal enquanto isso.
+
+**Depois** fecha a janela, e a atualização fica nas pendências. Se algo falhar, o app volta para a versão anterior e mostra o motivo.
+
+Em **Configurações › Preferências e conexões › Versão do app**, veja se você está na última versão, verifique na hora ou desligue o aviso.
 
 ## Atalhos
 

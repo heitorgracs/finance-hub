@@ -20,6 +20,7 @@
 # Gerados
 node_modules/
 dist/
+.atualizacao/
 playwright-report/
 test-results/
 .claude/worktrees/

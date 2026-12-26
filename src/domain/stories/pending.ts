@@ -5,13 +5,15 @@ import { getCofrinhosToReview } from '../cofrinhos';
 import { getRecurrenceSuggestions } from '../recurrences';
 import type { FinanceState } from '../types';
 
-export type PendingId = 'bank' | 'audit' | 'setup' | 'review' | 'cofrinhos' | 'recurrences' | 'tags';
+export type PendingId = 'bank' | 'audit' | 'setup' | 'review' | 'cofrinhos' | 'update' | 'recurrences' | 'tags';
 
 export interface PendingTask {
   id: PendingId;
   label: string;
   /** How many items wait inside it. Absent when it is a single thing to do. */
   count?: number;
+  /** Shown in the place of the count. */
+  note?: string;
 }
 
 /** From here on, spending without a tag leaves the diagram with nothing to tell. */
@@ -21,7 +23,7 @@ const MANY_WITHOUT_TAG = 10;
  * Everything that waits for the user, one entry per subject whatever the number of items.
  * First what makes the numbers wrong, then what needs an answer, then the suggestions.
  */
-export function getPendingTasks(state: FinanceState): PendingTask[] {
+export function getPendingTasks(state: FinanceState, newVersion?: string): PendingTask[] {
   const banks = state.connections.filter((c) => c.status === 'LOGIN_ERROR');
   const audit = runRecentAudit(state).checks.filter((c) => c.status === 'FAIL').length;
   const inSetup = state.setup === 'LATER' || state.setup === 'PENDING';
@@ -37,6 +39,7 @@ export function getPendingTasks(state: FinanceState): PendingTask[] {
     ...(inSetup ? [{ id: 'setup' as const, label: 'Terminar a pré-configuração' }] : []),
     ...several('review', 'Confirmar lançamentos', getPendingTransactions(state).length),
     ...several('cofrinhos', 'Conferir cofrinhos', getCofrinhosToReview(state).length),
+    ...(newVersion ? [{ id: 'update' as const, label: 'Atualizar o app', note: newVersion }] : []),
     ...several('recurrences', 'Responder contas fixas', inSetup ? 0 : getRecurrenceSuggestions(state).length),
     ...several('tags', 'Ver tags sugeridas', tags >= MANY_WITHOUT_TAG ? tags : 0),
   ];

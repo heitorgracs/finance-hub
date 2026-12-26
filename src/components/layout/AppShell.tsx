@@ -7,6 +7,7 @@ import { useKeyboardNavigation } from '../../hooks/useKeyboardNavigation';
 import { OfflineBanner, OfflineScreen } from './OfflineNotice';
 import { ScreenGuide } from './ScreenGuide';
 import { DemoBanner, Welcome } from './Welcome';
+import { openUpdateWindow, useAppUpdate } from '../../data/appUpdate';
 import { isDemoSession } from '../../data/demoSession';
 import { useFinance } from '../../store/FinanceContext';
 import { cn, formatSyncTimestampBR } from '../../utils/format';
@@ -15,6 +16,7 @@ import { DropdownMenu, ToastStack, type DropdownMenuItem } from '../ui/DataTable
 import { Logo } from '../ui/Logo';
 import { TipContent, useHoverTip } from '../ui/HoverTip';
 import { SetupFlow } from '../setup/SetupFlow';
+import { AppUpdateWindow } from './AppUpdateWindow';
 import { MonthSwitch } from './MonthSwitch';
 import { ReferenceOverlay } from './ReferenceOverlay';
 import { UpdatesPanel } from './UpdatesPanel';
@@ -152,7 +154,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     ['home', 'budget', 'transactions'].includes(activeRoute);
   const canGuide = isReady && !isWelcome && !isSetup && (!offlineCopy || offlineCopy.exists);
 
-  const pending = useMemo(() => getPendingTasks(state), [state]);
+  const { info: appVersion } = useAppUpdate();
+  const newVersion = appVersion?.canUpdate && state.preferences.checkForUpdates !== false ? appVersion.latest?.version : undefined;
+  const pending = useMemo(() => getPendingTasks(state, newVersion), [state, newVersion]);
   const canAnswer = isReady && !isWelcome && !offlineCopy;
   const pendingTitle = getPendingTitle(pending.length);
   const toSettings = () => {
@@ -168,6 +172,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     },
     review: () => navigateToTransactions({ needsReview: true }),
     cofrinhos: () => setActiveRoute('yields'),
+    update: openUpdateWindow,
     recurrences: () => navigateToTransactions({ tab: 'recurrence' }),
     tags: () => navigateToTransactions({}),
   };
@@ -192,7 +197,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             title: 'Pendências',
             items: pending.map((task) => ({
               label: task.label,
-              end: task.count ?? <ChevronRight className="h-4 w-4" />,
+              end: task.note ?? task.count ?? <ChevronRight className="h-4 w-4" />,
               testId: `pending-${task.id}`,
               onClick: solve[task.id],
             })),
@@ -450,6 +455,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {codesOn && <ReferenceOverlay />}
       {guideOpen && canGuide && <ScreenGuide key={activeRoute} route={activeRoute} onClose={closeGuide} />}
+
+      <AppUpdateWindow />
 
       {/* Keyboard Shortcuts Modal */}
       <Modal
