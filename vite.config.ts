@@ -25,8 +25,10 @@ export default defineConfig({
     port: 5173,
     // Another port would be another address, and the one people know would open nothing
     strictPort: true,
+    // No other site may show the app inside itself
+    headers: { 'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' },
     // The dev server serves the project folder: the user's data is not part of the app
-    fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/*.db', '**/*.db-*', '**/*.xlsx', '**/*.local.*'] },
+    fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/*.db', '**/*.db-*', '**/*.cofre', '**/*.cofre.novo', '**/*.xlsx', '**/*.local.*'] },
     proxy: {
       '/api': {
         target: process.env.VITE_API_TARGET || 'http://127.0.0.1:3001',

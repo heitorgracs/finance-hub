@@ -19,7 +19,20 @@ export function readCachedState(storage: Storage = window.localStorage, key = ST
   }
 }
 
+/** With a password the data is encrypted on disk, and a copy here would not be. */
+let isCacheAllowed = true;
+export function clearCachedState(): void {
+  isCacheAllowed = false;
+  try {
+    window.localStorage.removeItem(STORAGE_KEY);
+    window.localStorage.removeItem(SAVED_AT_KEY);
+  } catch {
+    // Nothing was kept, then
+  }
+}
+
 export function writeCachedState(state: FinanceState): void {
+  if (!isCacheAllowed) return;
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     window.localStorage.setItem(SAVED_AT_KEY, new Date().toISOString());

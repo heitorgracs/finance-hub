@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import type { B3Position, FinanceState, Transaction } from '../src/domain/types.ts';
 import { round2 } from '../src/domain/calculations.ts';
 import { todayIso } from '../src/domain/localDate.ts';
+import { getSecret } from './db.ts';
 import { daysBetween } from '../src/domain/reconciliation.ts';
 
 /**
@@ -56,8 +57,8 @@ class BinanceError extends Error {
 
 function getCredentials(): { key: string; secret: string } | null {
   if (process.env.FINANCE_HUB_DEMO === '1') return null;
-  const key = process.env.BINANCE_API_KEY?.trim() ?? '';
-  const secret = process.env.BINANCE_API_SECRET?.trim() ?? '';
+  const key = getSecret('BINANCE_API_KEY');
+  const secret = getSecret('BINANCE_API_SECRET');
   return key && secret ? { key, secret } : null;
 }
 

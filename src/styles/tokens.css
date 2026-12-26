@@ -1,3 +1,12 @@
+/* Comes with the app: asking a font site for it would tell that site when the app is open. */
+@font-face {
+  font-family: 'Hanken Grotesk';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/hanken-grotesk.woff2') format('woff2');
+}
+
 /* ============================================================================
  * Finance Hub: design tokens
  * Plain ground, large type, hairlines instead of boxes. Colour only ever says

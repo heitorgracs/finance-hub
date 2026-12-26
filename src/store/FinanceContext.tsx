@@ -433,7 +433,9 @@ export function FinanceProvider({
   // Sync activeRoute with browser History API (#/<route>) so MB4/MB5 and Alt+Arrows work natively
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const initial = activeRouteRef.current;
+    // The address may have changed between the first render and now
+    const initial = parseRouteFromHash(window.location.hash) ?? activeRouteRef.current;
+    if (initial !== activeRouteRef.current) setActiveRouteState(initial);
     window.history.replaceState({ route: initial }, '', `#/${initial}`);
 
     const handlePopState = (event: PopStateEvent) => {

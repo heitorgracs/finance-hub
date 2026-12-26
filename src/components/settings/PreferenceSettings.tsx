@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { START_COMMAND } from '../../utils/startCommand';
 import type { CreditCardReferenceMode, PluggyItemConnection } from '../../domain/types';
 import { isDemoSession } from '../../data/demoSession';
+import { useLock } from '../../data/lockApi';
+import { DATABASE_FILE, ENCRYPTED_FILE, DATA_PROMISES, getCloudWarning } from '../../domain/stories/privacy';
 import { useFinance } from '../../store/FinanceContext';
 import { cn, formatSyncTimestampBR } from '../../utils/format';
 import { PluggyConnectButton } from '../integrations/PluggyConnectButton';
@@ -10,6 +12,7 @@ import { Button } from '../ui/DataTableControls';
 import { InlineSelect } from '../ui/InlineSelect';
 import { AccountingAuditCard } from './AccountingAuditCard';
 import { AppVersionSettings } from './AppVersionSettings';
+import { PasswordSettings } from './PasswordSettings';
 import { FormRow, FormSection, Switch } from './FormSection';
 
 const CATEGORY_LABELS: Record<PluggyItemConnection['category'], string> = {
@@ -58,9 +61,12 @@ export function PreferenceSettings() {
     reclassifyNoise,
   } = useFinance();
   const { preferences, connections } = state;
+  const { hasDatabase, filesProtected, cloudFolder } = backendStatus;
+  const isUnborn = hasDatabase === false && state.accounts.length === 0 && state.transactions.length === 0;
   const { online, mode, pluggyConfigured, binanceConfigured, sandbox, b3ImportLogs } = backendStatus;
   const isReal = online && mode === 'REAL';
   const isDemo = isDemoSession();
+  const isEncrypted = useLock()?.state === 'OPEN';
   const deleted = state.deletedPluggyTransactionIds?.length ?? 0;
   const memory = state.merchantMemory?.length ?? 0;
 
@@ -249,6 +255,8 @@ export function PreferenceSettings() {
 
       <AccountingAuditCard state={state} privacyMode={privacyMode} />
 
+      <PasswordSettings />
+
       <AppVersionSettings />
 
       <FormSection
@@ -266,19 +274,39 @@ export function PreferenceSettings() {
       >
         <StatusRow
           label="Banco de dados"
-          status={online ? 'Ligado' : isDemo ? 'Fora de uso' : 'Desligado'}
+          status={online ? (isUnborn ? 'Ainda não criado' : 'Ligado') : isDemo ? 'Fora de uso' : 'Desligado'}
           attention={!online && !isDemo}
           note={
             online
-              ? 'Cada alteração é salva em data/finance-hub.db.'
+              ? isUnborn
+                ? DATA_PROMISES[0].text
+                : `Cada alteração é salva em ${isEncrypted ? ENCRYPTED_FILE : DATABASE_FILE}, neste computador.`
               : isDemo
                 ? 'A demonstração não lê nem grava nele.'
                 : `As alterações ficam só neste navegador. Para ligar, rode ${START_COMMAND}.`
           }
         />
         <StatusRow
+          label="O que sai deste computador"
+          status={cloudFolder ? `Pasta no ${cloudFolder}` : 'Nenhum dado seu'}
+          attention={Boolean(cloudFolder)}
+          note={cloudFolder ? getCloudWarning(cloudFolder) : DATA_PROMISES[1].text}
+        />
+        {online && typeof filesProtected === 'boolean' && (
+          <StatusRow
+            label="Quem abre os arquivos"
+            status={filesProtected ? 'Só a sua conta' : 'Sem restrição'}
+            attention={!filesProtected}
+            note={
+              filesProtected
+                ? DATA_PROMISES[2].text
+                : 'O app não conseguiu restringir o banco e o .env. Outra pessoa que use este computador pode abri-los.'
+            }
+          />
+        )}
+        <StatusRow
           label="Dados"
-          status={mode === 'REAL' ? 'Reais' : 'De exemplo'}
+          status={isUnborn ? 'Nenhum ainda' : mode === 'REAL' ? 'Reais' : 'De exemplo'}
           note={mode === 'REAL' || isDemo ? undefined : 'Ao conectar a primeira conta, os dados de exemplo saem.'}
         />
         <StatusRow

@@ -130,7 +130,7 @@ export function B3ImportModal({ open, onClose }: B3ImportModalProps) {
                 3
               </span>
               <span>
-                Clique em <strong className="text-[var(--text-primary)]">Exportar → Excel (.xlsx)</strong> e envie o arquivo abaixo.
+                Clique em <strong className="text-[var(--text-primary)]">Exportar → Excel (.xlsx)</strong> e escolha o arquivo abaixo. Ele é lido aqui, neste computador, e não vai para a internet.
               </span>
             </li>
           </ol>

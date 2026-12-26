@@ -26,6 +26,9 @@ import {
   clearMockDataForRealTransition,
   deletePluggyItemRecord,
   getDb,
+  getDbPath,
+  hasDatabaseFile,
+  keep,
   listAuditLogs,
   listB3ImportLogs,
   listPluggyItems,
@@ -33,6 +36,7 @@ import {
   loadStateWithMeta,
   mutateStateAtomic,
   resetToDemoState,
+  setDatabaseCreatedHandler,
   upsertPluggyItem,
 } from './db.ts';
 import type { PluggyItemRecord } from './db.ts';
@@ -48,6 +52,8 @@ import {
   withCoherentType,
 } from './pluggyService.ts';
 import { APP_HOST, localOnly } from './localOnly.ts';
+import { absorbKeys, canSee, getLockState, lockRoutes, requirePassword } from './lock.ts';
+import { areFilesProtected, getCloudFolder, protectUserFiles, securityHeaders } from './security.ts';
 import { listTransactionHistory, listUpdates, markUpdatesSeen } from './history.ts';
 import { syncOfficialBenchmarks } from './benchmarksService.ts';
 import { applyBinance, isBinanceConfigured, readBinance } from './binanceService.ts';
@@ -67,13 +73,16 @@ import { DEMO_ACCOUNT_IDS } from '../src/data/demo.ts';
 
 const PORT = Number(process.env.PORT) || 3001;
 
-// Initialize SQLite database on startup
-getDb();
+// Opens the database, or an empty one in memory until there is something to save
+if (getLockState() !== 'LOCKED') getDb();
 
 export const app = express();
 
 // The app reaches the API through Vite's proxy, on its own origin, so no CORS header is needed.
+app.use(securityHeaders);
 app.use(localOnly);
+app.use('/api/lock', express.json({ limit: '4kb' }), lockRoutes);
+app.use('/api', requirePassword);
 app.use(express.json({ limit: '15mb' }));
 
 const upload = multer({
@@ -395,7 +404,11 @@ function upsertMerchantMemoryEntry(
 }
 
 // 1. Health check
-app.get('/api/health', (_req: Request, res: Response) => {
+app.get('/api/health', (req: Request, res: Response) => {
+  if (!canSee(req)) {
+    res.json({ ok: true, locked: true });
+    return;
+  }
   const { mode } = loadStateWithMeta();
   const { pluggyConfigured, sandbox } = getPluggyStatus();
   res.json({
@@ -433,6 +446,9 @@ app.get('/api/state', (_req: Request, res: Response) => {
   res.json({
     state,
     revision,
+    hasDatabase: hasDatabaseFile(),
+    filesProtected: areFilesProtected(),
+    cloudFolder: getCloudFolder(path.dirname(getDbPath())),
     mode,
     pluggyConfigured,
     binanceConfigured: isBinanceConfigured(),
@@ -1259,6 +1275,7 @@ app.post('/api/updates/seen', (req: Request, res: Response) => {
     return;
   }
   markUpdatesSeen(getDb(), ids);
+  keep();
   res.json({ ok: true });
 });
 app.get('/api/transactions/:id/history', (req: Request, res: Response) => {
@@ -1685,17 +1702,18 @@ const isDirectRun =
   (process.argv[1].endsWith('index.ts') || process.argv[1].endsWith('index.js'));
 
 if (isDirectRun) {
+  void protectUserFiles();
+  setDatabaseCreatedHandler(() => {
+    void protectUserFiles();
+    absorbKeys();
+  });
   // `npm start`: one program delivers the built screens and the data. Only dist/ is served.
   const servesApp = process.argv.includes('--app');
   if (servesApp) app.use(express.static(path.resolve(import.meta.dirname, '../dist')));
   app.listen(PORT, '127.0.0.1', (error?: Error) => {
     // Express passes it here: another program already uses the port
     if (error) throw error;
-    const { mode } = loadStateWithMeta();
-    const { pluggyConfigured, sandbox } = getPluggyStatus();
-    console.log(
-      `[Finance Hub API] listening on http://127.0.0.1:${PORT} (mode=${mode}, pluggyConfigured=${pluggyConfigured}, sandbox=${sandbox})`
-    );
+    console.log(`[Finance Hub API] listening on http://127.0.0.1:${PORT} (${getLockState() === 'LOCKED' ? 'aguardando a senha' : 'pronto'})`);
     if (servesApp) console.log(`\nFinance Hub pronto. Abra http://${APP_HOST}:${PORT}\n`);
     process.send?.('ready');
   });

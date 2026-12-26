@@ -320,6 +320,8 @@ export interface UserPreferences {
   autoClassifyOnSync: boolean;
   /** Absent means on. */
   checkForUpdates?: boolean;
+  /** Minutes without use until the app asks for the password again. 0 never asks. Absent: 15. */
+  autoLockMinutes?: number;
 }
 
 export interface MerchantMemoryEntry {

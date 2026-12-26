@@ -5,6 +5,7 @@ import type { FinanceState } from '../src/domain/types.ts';
 import { createEmptyState } from '../src/data/defaults.ts';
 import { DEMO_RECURRENCE_IDS, DEMO_RULE_IDS } from '../src/data/demo.ts';
 import { createSeedState } from '../src/data/seedData.ts';
+import { packVault, unpackVault, type VaultHeader } from './vaultFile.ts';
 import { HISTORY_SCHEMA, copyForHistory, recordHistory, type UpdateInfo, type WriteOrigin } from './history.ts';
 
 export type DataMode = 'MOCK' | 'REAL';
@@ -45,6 +46,36 @@ export interface PersistedStateWithMeta {
 
 let dbInstance: DatabaseSync | null = null;
 let initializedPath: string | null = null;
+/** Nothing to keep yet: the empty database lives in memory and there is no file. */
+let isDraft = false;
+let onCreated: (() => void) | null = null;
+
+/** Called once, when the first data creates the file. */
+export function setDatabaseCreatedHandler(handler: () => void): void {
+  onCreated = handler;
+}
+
+/** With a password the whole database lives in memory, and only its encrypted form is written. */
+interface OpenVault {
+  header: VaultHeader;
+  key: Buffer;
+  /** The file as this program last saw it, to notice when another one changes it. */
+  mark: string | null;
+  /** How many rows had been written when it was last saved. */
+  changes: number;
+}
+let vault: OpenVault | null = null;
+
+export const getVault = (): Readonly<OpenVault> | null => vault;
+export const getVaultPath = (): string => `${getDbPath().replace(/\.db$/i, '')}.cofre`;
+export const hasVaultFile = (): boolean => getDbPath() !== ':memory:' && fs.existsSync(getVaultPath());
+export const readVaultFile = (): Buffer => fs.readFileSync(getVaultPath());
+
+/** False until something is saved: a bank, Binance, a B3 spreadsheet or an account typed in. */
+export function hasDatabaseFile(): boolean {
+  const file = getDbPath();
+  return file !== ':memory:' && (fs.existsSync(file) || hasVaultFile());
+}
 
 export function getDbPath(): string {
   const custom = process.env.FINANCE_HUB_DB_PATH?.trim();
@@ -98,6 +129,12 @@ function initializeSchema(db: DatabaseSync): void {
       id INTEGER PRIMARY KEY CHECK (id = 1),
       revision INTEGER NOT NULL
     );
+    -- The keys of Pluggy and Binance. Used only when the database is encrypted.
+    CREATE TABLE IF NOT EXISTS app_secrets (
+      name TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+
     INSERT OR IGNORE INTO state_revision (id, revision)
     VALUES (1, CAST(strftime('%s', 'now') AS INTEGER) * 1000);
 
@@ -133,8 +170,14 @@ function createInitialState(): { state: FinanceState; mode: DataMode } {
 }
 
 export function getDb(): DatabaseSync {
+  if (vault && dbInstance) return dbInstance;
+  if (hasVaultFile()) {
+    throw Object.assign(new Error('O app está bloqueado. Digite a sua senha.'), { statusCode: 401, body: { code: 'LOCKED' } });
+  }
   const dbPath = getDbPath();
-  if (dbInstance && initializedPath === dbPath) {
+  // Another program, such as the restore of a backup, may have created the file meanwhile
+  const isReplaced = isDraft && !dbInstance?.isTransaction && fs.existsSync(dbPath);
+  if (dbInstance && initializedPath === dbPath && !isReplaced) {
     return dbInstance;
   }
 
@@ -147,14 +190,151 @@ export function getDb(): DatabaseSync {
     dbInstance = null;
   }
 
-  if (dbPath !== ':memory:') {
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-  }
-
-  dbInstance = new DatabaseSync(dbPath);
+  isDraft = dbPath !== ':memory:' && !fs.existsSync(dbPath);
+  dbInstance = new DatabaseSync(isDraft ? ':memory:' : dbPath);
   initializedPath = dbPath;
   initializeSchema(dbInstance);
   return dbInstance;
+}
+
+/** The database as bytes, without passing through the disk. */
+export function toImage(db: DatabaseSync): Buffer {
+  const image = Buffer.from(db.serialize());
+  // Says "no WAL file": a database in memory cannot be opened as one that has it
+  image[18] = 1;
+  image[19] = 1;
+  return image;
+}
+export function openImage(image: Uint8Array): DatabaseSync {
+  const db = new DatabaseSync(':memory:');
+  db.deserialize(image);
+  return db;
+}
+
+/** Either the old file or the new one is there, never half of one. */
+export function writeWhole(file: string, data: Uint8Array): void {
+  const temporary = `${file}.novo`;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const handle = fs.openSync(temporary, 'w', 0o600);
+  try {
+    fs.writeFileSync(handle, data);
+    fs.fsyncSync(handle);
+  } finally {
+    fs.closeSync(handle);
+  }
+  // On Windows an antivirus may hold the file for a moment
+  for (let tries = 0; ; tries += 1) {
+    try {
+      fs.renameSync(temporary, file);
+      return;
+    } catch (err) {
+      if (tries >= 20) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+}
+
+const countChanges = (db: DatabaseSync): number =>
+  Number((db.prepare('SELECT total_changes() AS n').get() as { n: number }).n);
+function readMark(): string | null {
+  const stat = fs.statSync(getVaultPath(), { throwIfNoEntry: false });
+  return stat ? `${stat.size}-${stat.mtimeMs}` : null;
+}
+
+function writeVault(force = false): void {
+  if (!vault || !dbInstance) return;
+  const changes = countChanges(dbInstance);
+  if (changes === vault.changes && !force) return;
+  if (readMark() !== vault.mark) {
+    throw Object.assign(new Error('Outro programa trocou o banco de dados. Nada foi gravado: feche o app e abra de novo.'), {
+      statusCode: 409,
+    });
+  }
+  const isFirst = vault.mark === null;
+  writeWhole(getVaultPath(), packVault(vault.header, vault.key, toImage(dbInstance)));
+  vault.mark = readMark();
+  vault.changes = changes;
+  if (isFirst) onCreated?.();
+}
+
+function startVault(db: DatabaseSync, header: VaultHeader, key: Buffer): void {
+  dbInstance = db;
+  initializedPath = getDbPath();
+  isDraft = false;
+  vault = { header, key, mark: readMark(), changes: countChanges(db) };
+}
+
+/** Throws, and changes nothing, if the file does not match the key. */
+export function openVault(header: VaultHeader, key: Buffer): void {
+  const db = openImage(unpackVault(readVaultFile(), key));
+  startVault(db, header, key);
+  initializeSchema(db);
+  keep();
+}
+
+export const closeVault = (): void => {
+  if (vault) closeDb();
+};
+
+export function setVaultHeader(header: VaultHeader): void {
+  if (!vault) return;
+  vault.header = header;
+  if (vault.mark !== null) writeVault(true);
+}
+
+const summarize = (db: DatabaseSync): string => {
+  const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map(
+    ({ name }) => [name, (db.prepare(`SELECT COUNT(*) AS n FROM "${name}"`).get() as { n: number }).n]
+  );
+  return JSON.stringify([db.prepare('PRAGMA integrity_check').get(), tables, db.prepare('SELECT * FROM app_state').get()]);
+};
+
+/** From here on only the encrypted file exists. The plain one goes away after the new one was read back. */
+export function convertToVault(header: VaultHeader, key: Buffer): void {
+  const plain = getDb();
+  if (isDraft) return startVault(plain, header, key);
+
+  const target = getVaultPath();
+  const before = summarize(plain);
+  writeWhole(target, packVault(header, key, toImage(plain)));
+  let copy: DatabaseSync;
+  try {
+    copy = openImage(unpackVault(fs.readFileSync(target), key));
+    if (summarize(copy) !== before) throw new Error('A cópia criptografada saiu diferente.');
+  } catch (err) {
+    fs.rmSync(target, { force: true });
+    throw err;
+  }
+  closeDb();
+  startVault(copy, header, key);
+  for (const end of ['', '-wal', '-shm']) fs.rmSync(`${getDbPath()}${end}`, { force: true, maxRetries: 10, retryDelay: 100 });
+}
+
+/** `.env` first: it is where a new key is typed. */
+export function getSecret(name: string, onlyStored = false): string {
+  const typed = onlyStored ? '' : (process.env[name]?.trim() ?? '');
+  if (typed || !vault || !dbInstance) return typed;
+  const row = dbInstance.prepare('SELECT value FROM app_secrets WHERE name = ?').get(name) as { value: string } | undefined;
+  return row?.value ?? '';
+}
+export function saveSecrets(secrets: Record<string, string>): void {
+  if (!vault || !dbInstance) throw new Error('As chaves só entram em um banco criptografado.');
+  const save = dbInstance.prepare('INSERT OR REPLACE INTO app_secrets (name, value) VALUES (?, ?)');
+  for (const [name, value] of Object.entries(secrets)) save.run(name, value);
+  keep();
+}
+
+/** Every write ends here: the first one creates the file, and with a password each one encrypts it again. */
+export function keep(): void {
+  if (!dbInstance || dbInstance.isTransaction) return;
+  if (vault) return writeVault();
+  if (!isDraft) return;
+  const file = getDbPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  dbInstance.prepare('VACUUM INTO ?').run(file);
+  closeDb();
+  getDb();
+  onCreated?.();
 }
 
 export function closeDb(): void {
@@ -162,7 +342,10 @@ export function closeDb(): void {
     dbInstance.close();
     dbInstance = null;
     initializedPath = null;
+    isDraft = false;
   }
+  vault?.key.fill(0);
+  vault = null;
 }
 
 /** Grows on every state write. A screen holding an older number is out of date. */
@@ -200,6 +383,7 @@ export function saveState(state: FinanceState, mode?: DataMode): void {
   db.prepare(
     'INSERT OR REPLACE INTO app_state (id, mode, state_json, updated_at) VALUES (1, ?, ?, ?)'
   ).run(currentMode, JSON.stringify(state), now);
+  keep();
 }
 
 /** Replaces everything with demo data. Refuses to run over real data. */
@@ -221,6 +405,7 @@ export function resetToDemoState(): { state: FinanceState; mode: 'MOCK' } {
   db.prepare(
     'INSERT OR REPLACE INTO app_state (id, mode, state_json, updated_at) VALUES (1, ?, ?, ?)'
   ).run('MOCK', JSON.stringify(seed), now);
+  keep();
   return { state: seed, mode: 'MOCK' };
 }
 
@@ -296,11 +481,13 @@ export function upsertPluggyItem(record: PluggyItemRecord): void {
     record.lastSyncedAt,
     record.createdAt
   );
+  keep();
 }
 
 export function deletePluggyItemRecord(itemId: string): void {
   const db = getDb();
   db.prepare('DELETE FROM pluggy_items WHERE item_id = ?').run(itemId);
+  keep();
 }
 
 export function listB3ImportLogs(): B3ImportLog[] {
@@ -344,6 +531,7 @@ export function addB3ImportLog(log: B3ImportLog): void {
     log.dividendsAdded,
     log.importedAt
   );
+  keep();
 }
 
 export function listAuditLogs(limit = 50): AuditLogEntry[] {
@@ -390,6 +578,7 @@ export function mutateStateAtomic<T>(
   }
 ): T {
   const db = getDb();
+  let result: T;
   db.exec('BEGIN IMMEDIATE');
   try {
     const row = db
@@ -431,7 +620,7 @@ export function mutateStateAtomic<T>(
     }
 
     db.exec('COMMIT');
-    return outcome.result;
+    result = outcome.result;
   } catch (err) {
     try {
       db.exec('ROLLBACK');
@@ -440,4 +629,6 @@ export function mutateStateAtomic<T>(
     }
     throw err;
   }
+  keep();
+  return result;
 }

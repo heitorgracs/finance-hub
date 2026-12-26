@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getLatest, isNewer, parseNews, type AppVersionInfo, type CopyKind, type VersionNews } from '../src/domain/appVersion.ts';
 import { createBackup } from './backup.ts';
-import { loadStateWithMeta } from './db.ts';
+import { getVault, hasDatabaseFile, hasVaultFile, loadStateWithMeta } from './db.ts';
 import { clearUpdateError, readUpdateError, updatePaths, type ReadyUpdate } from './updateFiles.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -121,7 +121,9 @@ export async function getVersionInfo(force = false): Promise<AppVersionInfo> {
   const kind = await getKind();
   if (kind !== 'DEV' && !phase) {
     const last = Date.parse(readCheck()?.checkedAt ?? '') || 0;
+    const isLocked = hasVaultFile() && !getVault();
     const isDue =
+      !isLocked &&
       loadStateWithMeta().state.preferences.checkForUpdates !== false &&
       Date.now() - last > DAY_MS &&
       Date.now() - lastAttempt > RETRY_MS;
@@ -171,7 +173,7 @@ function assertUsable(target: string): void {
 
 async function prepare(target: string): Promise<void> {
   phase = 'BACKUP';
-  createBackup('antes-de-atualizar', { manual: true });
+  if (hasDatabaseFile()) createBackup('antes-de-atualizar', { manual: true });
 
   phase = 'DOWNLOAD';
   fs.rmSync(paths.staged, { recursive: true, force: true, maxRetries: 5 });

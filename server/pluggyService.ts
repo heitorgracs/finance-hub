@@ -26,6 +26,7 @@ import { applyRulesToTransactions } from '../src/domain/rulesEngine.ts';
 import { findMatchingMerchantMemory, hasNoPayee } from '../src/domain/merchantNormalizer.ts';
 import { getInvoiceMonthForDate, isReportableTransaction, round2 } from '../src/domain/calculations.ts';
 import { todayIso } from '../src/domain/localDate.ts';
+import { getSecret } from './db.ts';
 import { recomputeReserves, syncCofrinhos, UNNAMED_RESERVE } from './cofrinhos.ts';
 import {
   CANCELLATION_RE,
@@ -211,8 +212,8 @@ let cachedClient: PluggyClient | null = null;
 let cachedCredKey = '';
 
 export function getPluggyStatus(): PluggyStatus {
-  const clientId = process.env.PLUGGY_CLIENT_ID?.trim() ?? '';
-  const clientSecret = process.env.PLUGGY_CLIENT_SECRET?.trim() ?? '';
+  const clientId = getSecret('PLUGGY_CLIENT_ID');
+  const clientSecret = getSecret('PLUGGY_CLIENT_SECRET');
   const sandbox = String(process.env.PLUGGY_SANDBOX ?? 'false').toLowerCase() === 'true';
   return {
     pluggyConfigured: Boolean(clientId && clientSecret),
@@ -229,8 +230,8 @@ export function setPluggyClientForTests(client: unknown): void {
 
 function getPluggyClient(): PluggyClient {
   if (testClient) return testClient;
-  const clientId = process.env.PLUGGY_CLIENT_ID?.trim() ?? '';
-  const clientSecret = process.env.PLUGGY_CLIENT_SECRET?.trim() ?? '';
+  const clientId = getSecret('PLUGGY_CLIENT_ID');
+  const clientSecret = getSecret('PLUGGY_CLIENT_SECRET');
 
   if (!clientId || !clientSecret) {
     const err = new Error(

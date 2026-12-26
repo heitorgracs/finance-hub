@@ -8,6 +8,8 @@
 *.db
 *.db-wal
 *.db-shm
+*.cofre
+*.cofre.novo
 *.sqlite
 *.xlsx
 *.csv

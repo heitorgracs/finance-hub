@@ -1,7 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { getDb, getDbPath, loadStateWithMeta, mutateStateAtomic } from './db.ts';
+import {
+  getDb,
+  getDbPath,
+  getVault,
+  hasDatabaseFile,
+  hasVaultFile,
+  loadStateWithMeta,
+  mutateStateAtomic,
+  openImage,
+  readVaultFile,
+  toImage,
+  writeWhole,
+} from './db.ts';
+import { isVault, packVault, readVaultHeader, unpackVault, withHeader, type VaultHeader } from './vaultFile.ts';
 
 /** Only files created automatically are ever pruned; manual backups are kept forever. */
 const AUTO_PREFIX = 'finance-hub-auto-';
@@ -20,8 +33,19 @@ function timestampForFile(): string {
   return new Date().toISOString().replace(/[:.]/g, '-');
 }
 
+/** Plain or encrypted. The one encrypted is never written to the disk in the open. */
+function openBackup(file: string): DatabaseSync {
+  const data = fs.readFileSync(file);
+  if (!isVault(data)) return new DatabaseSync(file, { readOnly: true });
+  const vault = getVault();
+  if (!vault || readVaultHeader(data).id !== vault.header.id) {
+    throw new Error(`Backup de outro banco, com outra senha: ${path.basename(file)}`);
+  }
+  return openImage(unpackVault(data, vault.key));
+}
+
 function assertHealthyBackup(file: string): void {
-  const copy = new DatabaseSync(file, { readOnly: true });
+  const copy = openBackup(file);
   try {
     const check = copy.prepare('PRAGMA integrity_check').get() as { integrity_check: string };
     if (check.integrity_check !== 'ok') {
@@ -42,7 +66,7 @@ function assertHealthyBackup(file: string): void {
 function pruneAutoBackups(dir: string): void {
   const files = fs
     .readdirSync(dir)
-    .filter((f) => f.startsWith(AUTO_PREFIX) && f.endsWith('.db'))
+    .filter((f) => f.startsWith(AUTO_PREFIX) && /\.(db|cofre)$/.test(f))
     .sort()
     .reverse();
 
@@ -71,20 +95,26 @@ export function createBackup(reason: string, options?: { manual?: boolean }): st
   fs.mkdirSync(dir, { recursive: true });
   const slug = reason.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'backup';
   const prefix = options?.manual ? 'finance-hub-manual-' : AUTO_PREFIX;
-  const file = path.join(
-    dir,
-    `${prefix}${timestampForFile()}-${process.hrtime.bigint() % 100000n}-${slug}.db`
-  );
+  const name = `${prefix}${timestampForFile()}-${process.hrtime.bigint() % 100000n}-${slug}`;
+  if (hasVaultFile() && !getVault()) {
+    // Without the password the file cannot be read, but it can be copied as it is
+    const copy = path.join(dir, `${name}.cofre`);
+    writeWhole(copy, readVaultFile());
+    return copy;
+  }
 
-  getDb().prepare('VACUUM INTO ?').run(file);
+  const vault = getVault();
+  const file = path.join(dir, `${name}.${vault ? 'cofre' : 'db'}`);
+  if (vault) writeWhole(file, packVault(vault.header, vault.key, toImage(getDb())));
+  else getDb().prepare('VACUUM INTO ?').run(file);
   assertHealthyBackup(file);
   if (!options?.manual) pruneAutoBackups(dir);
   return file;
 }
 
-/** Backs up real data before a risky write. Demo and in-memory databases are skipped. */
+/** Backs up real data before a risky write. Skipped in the demo and while there is no database. */
 export function backupRealData(reason: string): string | null {
-  if (getDbPath() === ':memory:' || loadStateWithMeta().mode !== 'REAL') return null;
+  if (!hasDatabaseFile() || loadStateWithMeta().mode !== 'REAL') return null;
   return createBackup(reason);
 }
 
@@ -99,25 +129,33 @@ export function restoreBackup(file: string): { previous: string } {
 
   const previous = createBackup('antes-de-restaurar', { manual: true });
   const db = getDb();
-  db.prepare('ATTACH DATABASE ? AS restore_src').run(source);
+  const from = openBackup(source);
+  const copyRows = (table: string, verb = 'INSERT') => {
+    const rows = from.prepare(`SELECT * FROM ${table}`).all() as Record<string, string | number | null>[];
+    if (rows.length === 0) return;
+    const columns = Object.keys(rows[0]);
+    const insert = db.prepare(`${verb} INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`);
+    for (const row of rows) insert.run(...columns.map((column) => row[column]));
+  };
   try {
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const table of DATA_TABLES) {
-        db.exec(`DELETE FROM main.${table}; INSERT INTO main.${table} SELECT * FROM restore_src.${table};`);
+        db.exec(`DELETE FROM ${table}`);
+        copyRows(table);
       }
       const inBackup = new Set(
-        (db.prepare("SELECT name FROM restore_src.sqlite_master WHERE type = 'table'").all() as { name: string }[]).map(
+        (from.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map(
           (row) => row.name
         )
       );
       for (const table of HISTORY_TABLES) {
-        db.exec(`DELETE FROM main.${table};`);
-        if (inBackup.has(table)) db.exec(`INSERT INTO main.${table} SELECT * FROM restore_src.${table};`);
+        db.exec(`DELETE FROM ${table}`);
+        if (inBackup.has(table)) copyRows(table);
       }
       // Codes given after the backup stay taken, so none ever names another transaction
       if (inBackup.has('transaction_codes')) {
-        db.exec('INSERT OR IGNORE INTO main.transaction_codes SELECT * FROM restore_src.transaction_codes;');
+        copyRows('transaction_codes', 'INSERT OR IGNORE');
       }
       db.exec('COMMIT');
     } catch (err) {
@@ -125,9 +163,53 @@ export function restoreBackup(file: string): { previous: string } {
       throw err;
     }
   } finally {
-    db.exec('DETACH DATABASE restore_src');
+    from.close();
   }
   // An older backup has transactions without a code
   mutateStateAtomic((state) => ({ state, result: null }));
   return { previous };
+}
+
+/** Encrypts what was kept in the open: the old backups and a database left beside the encrypted one. */
+export function convertBackups(): void {
+  const vault = getVault();
+  if (!vault) return;
+  const dir = getBackupDir();
+  const plain = fs.existsSync(dir)
+    ? fs.readdirSync(dir).filter((f) => f.endsWith('.db')).map((f) => [path.join(dir, f), path.join(dir, f.replace(/\.db$/, '.cofre'))])
+    : [];
+  const stray = getDbPath();
+  if (hasVaultFile() && fs.existsSync(stray)) {
+    plain.push([stray, path.join(dir, `finance-hub-manual-${timestampForFile()}-sem-senha.cofre`)]);
+  }
+  for (const [file, target] of plain) {
+    let image: Buffer;
+    try {
+      const db = new DatabaseSync(file);
+      try {
+        image = toImage(db);
+      } finally {
+        db.close();
+      }
+    } catch {
+      // Damaged: it is kept as it is, but not in the open
+      image = fs.readFileSync(file);
+    }
+    const { atime, mtime } = fs.statSync(file);
+    writeWhole(target, packVault(vault.header, vault.key, image));
+    if (!unpackVault(fs.readFileSync(target), vault.key).equals(image)) throw new Error('Um backup criptografado saiu diferente.');
+    fs.utimesSync(target, atime, mtime);
+    for (const end of ['', '-wal', '-shm']) fs.rmSync(`${file}${end}`, { force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
+/** The backups open with the password of today, not with the one of the day they were made. */
+export function updateBackupHeaders(header: VaultHeader): void {
+  const dir = getBackupDir();
+  if (!fs.existsSync(dir)) return;
+  for (const name of fs.readdirSync(dir).filter((f) => f.endsWith('.cofre'))) {
+    const file = path.join(dir, name);
+    const data = fs.readFileSync(file);
+    if (isVault(data) && readVaultHeader(data).id === header.id) writeWhole(file, withHeader(data, header));
+  }
 }

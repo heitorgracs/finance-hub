@@ -30,6 +30,10 @@ O app abre vazio e oferece três começos:
 - **Ver a demonstração:** abre o app com dados inventados. Nada do que você mudar ali é gravado nos seus dados.
 - **Cadastrar contas à mão:** para usar sem conectar um banco. Você cria as contas e os lançamentos.
 
+**Criar senha** vem antes do primeiro banco. A senha criptografa tudo que o app salva e é pedida sempre que ele abre. O app mostra então um **código de recuperação**, uma única vez: guarde-o fora do computador, porque só ele abre os seus dados se você esquecer a senha. Para trocar a senha, bloquear o app ou mudar o tempo de bloqueio, vá em **Configurações › Preferências e conexões › Senha do app**.
+
+O banco de dados ainda não existe nesse momento. Ele é criado no seu computador quando você conecta um banco ou a Binance, importa a planilha da B3 ou salva algo à mão. **Nenhum dado seu é enviado:** a parte "Seus dados ficam com você" mostra o que o app busca fora e quem pode abrir os arquivos.
+
 ### Pré-configuração
 
 Depois da primeira conexão, o app sugere uma organização e você confere:
@@ -207,7 +211,7 @@ Clique nas suas iniciais e em **Configurações**. São três partes:
 1. Em Recorrência, veja se alguma conta fixa não chegou.
 2. No Orçamento, compare os baldes com os limites e ajuste o que não faz mais sentido.
 3. Se você investe na B3, importe as planilhas novas.
-4. Faça um backup, com `npm run backup`.
+4. Faça um backup, com `npm run backup`. Ele é criptografado com a mesma senha do app.
 
 ## Atualizar o app
 

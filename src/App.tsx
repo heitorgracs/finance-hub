@@ -2,6 +2,7 @@ import React from 'react';
 import { AnimatePresence, MotionConfig } from 'motion/react';
 import { FinanceProvider, useFinance } from './store/FinanceContext';
 import { PageTransition } from './components/ui/MotionPrimitives';
+import { LockGate } from './components/lock/LockGate';
 import { AppShell } from './components/layout/AppShell';
 import { HoverTipProvider } from './components/ui/HoverTip';
 import { HomePage } from './pages/HomePage';
@@ -61,11 +62,13 @@ function FinanceRouter() {
 export function App({ provider }: { provider?: FinanceDataProvider }) {
   return (
     <MotionConfig reducedMotion="user">
-      <FinanceProvider provider={provider}>
-        <HoverTipProvider>
-          <FinanceRouter />
-        </HoverTipProvider>
-      </FinanceProvider>
+      <LockGate>
+        <FinanceProvider provider={provider}>
+          <HoverTipProvider>
+            <FinanceRouter />
+          </HoverTipProvider>
+        </FinanceProvider>
+      </LockGate>
     </MotionConfig>
   );
 }

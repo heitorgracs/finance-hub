@@ -59,7 +59,7 @@ Você precisa do [Node.js](https://nodejs.org) 24 ou mais novo.
 
 4. No navegador, entre em `http://financehub.localhost:3001`. Se o seu navegador não abrir esse endereço, use `http://localhost:3001`.
 
-O app abre vazio. Para conhecê-lo antes de conectar um banco, clique em **Ver a demonstração**: são dados inventados, separados dos seus. Em qualquer tela, o botão **?** explica cada parte.
+O app abre vazio e ainda sem banco de dados: ele só é criado quando você conecta um banco ou a Binance, importa a planilha da B3 ou salva algo à mão. Para conhecê-lo antes de conectar um banco, clique em **Ver a demonstração**: são dados inventados, separados dos seus. Em qualquer tela, o botão **?** explica cada parte.
 
 Para fechar, aperte `Ctrl + C` no terminal. Da próxima vez, basta `npm start`.
 
@@ -96,7 +96,8 @@ A [Pluggy](https://pluggy.ai) é a empresa que lê os bancos, com a sua autoriza
 2. Crie uma conta e uma aplicação em [dashboard.pluggy.ai](https://dashboard.pluggy.ai).
 3. Copie o **Client ID** e o **Client Secret** da aplicação para o `.env`. O segredo aparece uma vez só.
 4. Feche o app e abra de novo com `npm start`.
-5. Clique em **Conectar um banco**, escolha **MeuPluggy** e entre com a conta do passo 1. Repita para cada banco.
+5. Clique em **Criar senha** e guarde o código de recuperação que o app mostra.
+6. Clique em **Conectar um banco**, escolha **MeuPluggy** e entre com a conta do passo 1. Repita para cada banco.
 
 Bom saber:
 
@@ -125,9 +126,22 @@ O [manual de utilização](manual/README.md) explica cada tela, com imagens, uma
 
 ## Seus dados
 
-- **Onde ficam:** em `data/finance-hub.db`, só no seu computador. O app só responde a este computador.
-- **Backup:** `npm run backup` guarda uma cópia em `data/backups/`. Para voltar a ela, feche o app e use `npm run backup:restore -- <arquivo.db>`.
-- **O que sai do computador:** só os pedidos à Pluggy, à Binance, ao Banco Central e ao Yahoo Finance, que informam CDI, Ibovespa e cotações, e ao GitHub, para saber se há versão nova. Esse último pode ser desligado.
+- **Quando o banco é criado:** no seu primeiro dado. Pode ser a conexão com um banco ou com a Binance, a planilha da B3 ou uma conta salva à mão. Antes disso, não existe nenhum arquivo.
+- **Onde ficam:** em `data/finance-hub.cofre`, só no seu computador. O app só responde a este computador.
+- **Senha:** o app pede uma senha para abrir. Ela criptografa o banco, os backups e as chaves (AES-256). O app bloqueia sozinho depois de 15 minutos sem uso; o tempo muda em Configurações.
+- **Se você esquecer a senha:** use o código de recuperação, que aparece uma vez, quando você cria a senha. Guarde-o fora do computador. **Sem a senha e sem o código, ninguém consegue abrir os seus dados.**
+- **Nenhum dado seu é enviado:** o app não tem nuvem, cadastro nem rastreamento, e o navegador bloqueia qualquer envio das telas para fora. As planilhas da B3 são lidas no próprio computador.
+- **Quem abre os arquivos:** só a sua conta do computador e os administradores dele. O app restringe a pasta `data/` e o `.env` toda vez que abre.
+- **Suas chaves:** você as digita no `.env`. Com a senha criada, o app as guarda no banco criptografado e apaga os valores do `.env`. Para trocar uma chave, digite a nova ali e abra o app. Elas nunca aparecem na tela.
+- **Backup:** `npm run backup` guarda uma cópia em `data/backups/`. Para voltar a ela, feche o app e use `npm run backup:restore -- <arquivo>`, que pede a senha.
+- **O que o app busca fora:** saldos e lançamentos na Pluggy e na Binance, com as suas chaves; CDI no Banco Central; Ibovespa e cotações no Yahoo Finance, que recebe só os códigos das suas ações; e versões novas no GitHub, o que pode ser desligado.
+
+Para se proteger ainda mais:
+
+- **Não ponha a pasta do app no OneDrive, Dropbox, Google Drive ou iCloud.** Eles copiariam o seu banco de dados para a internet. O app avisa se isso acontecer.
+- **Use senha na sua conta do computador e bloqueie a tela quando sair.** Com o app aberto, quem usar a sua conta vê o que está na tela. Um programa malicioso instalado na sua conta também poderia ler o que você digita.
+- **Se você já usava o app sem senha, ligue a criptografia do disco.** Os arquivos antigos são apagados, mas programas de recuperação às vezes encontram restos no disco.
+- **Se você escolher usar sem senha**, o navegador guarda uma cópia da última tela, para quando o app está desligado. Com senha, ela não existe.
 
 ## Atualizar o app
 

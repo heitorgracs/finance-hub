@@ -111,6 +111,9 @@ async function follow(target: string): Promise<void> {
   set({ target: null, error: 'O app não voltou a abrir. No terminal, rode npm start.' });
 }
 
+/** The server closes and opens again meanwhile, and comes back asking for the password. */
+export const isUpdating = () => view.target !== null;
+
 export const openUpdateWindow = () => set({ isOpen: true });
 /** Closing also puts away the message of a failure. */
 export const closeUpdateWindow = () => {

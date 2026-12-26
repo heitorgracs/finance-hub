@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.2.0",
+    "date": "2026-12-26",
+    "items": [
+      "Senha para abrir o app, com código de recuperação",
+      "Banco de dados, backups e chaves criptografados com a sua senha",
+      "Só a sua conta do computador abre os arquivos do app",
+      "As boas-vindas explicam onde os dados ficam e que nada é enviado",
+      "Aviso se a pasta do app estiver em um serviço de nuvem"
+    ]
+  },
+  {
     "version": "1.1.1",
     "date": "2026-12-26",
     "items": ["Leitura das planilhas da B3 mais segura, com a versão corrigida da biblioteca que as abre"]

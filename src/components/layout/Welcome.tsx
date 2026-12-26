@@ -1,6 +1,8 @@
 import React from 'react';
 import { ArrowRight, Check, Play } from 'lucide-react';
 import { closeDemo, openDemo } from '../../data/demoSession';
+import { askForPassword, useLock } from '../../data/lockApi';
+import { DATA_PROMISES, getCloudWarning } from '../../domain/stories/privacy';
 import { useFinance } from '../../store/FinanceContext';
 import { cn } from '../../utils/format';
 import { Button } from '../ui/DataTableControls';
@@ -15,6 +17,8 @@ const Code = ({ children }: { children: string }) => (
 export function Welcome() {
   const { backendStatus, setActiveRoute } = useFinance();
   const configured = backendStatus.pluggyConfigured;
+  const lock = useLock()?.state;
+  const needsPassword = lock === 'NONE';
   const steps = [
     {
       title: 'Crie seu acesso à Pluggy',
@@ -31,12 +35,28 @@ export function Welcome() {
       ),
       done: configured,
     },
+    ...(needsPassword || lock === 'OPEN'
+      ? [
+          {
+            title: 'Crie a senha do app',
+            text: 'Ela criptografa os seus dados neste computador e abre o app.',
+            done: !needsPassword,
+            action: needsPassword && (
+              <Button variant={configured ? 'primary' : 'secondary'} className="mt-4" onClick={askForPassword} data-testid="password-create">
+                Criar senha
+              </Button>
+            ),
+          },
+        ]
+      : []),
     {
       title: 'Conecte seus bancos',
-      text: 'Você entra pela janela da Pluggy. O Finance Hub só lê os dados e nunca vê a sua senha.',
+      text: 'Você entra pela janela da Pluggy. O Finance Hub só lê os dados e nunca vê a senha do banco.',
       done: false,
+      action: configured && !needsPassword && <PluggyConnectButton className="mt-4" label="Conectar um banco" />,
     },
   ];
+  const { cloudFolder } = backendStatus;
   const next = steps.findIndex((s) => !s.done);
 
   return (
@@ -45,6 +65,11 @@ export function Welcome() {
       <Lead className="mt-3">
         O Finance Hub mostra de onde seu dinheiro veio e para onde foi. Tudo fica salvo só neste computador.
       </Lead>
+      {cloudFolder && (
+        <p role="alert" data-testid="cloud-folder-warning" data-ref="GER-15.d" className="mt-6 max-w-[60ch] text-sm font-medium leading-relaxed text-[var(--semantic-alert)]">
+          {getCloudWarning(cloudFolder)}
+        </p>
+      )}
       <ol data-ref="GER-15.a" className="mt-10 space-y-6">
         {steps.map((step, i) => (
           <li key={step.title} className="flex gap-4">
@@ -62,7 +87,7 @@ export function Welcome() {
             <div className="pt-1">
               <p className="font-semibold">{step.title}</p>
               <p className="mt-1 max-w-[60ch] text-sm leading-relaxed text-[var(--text-secondary)]">{step.text}</p>
-              {i === 2 && configured && <PluggyConnectButton className="mt-4" label="Conectar um banco" />}
+              {'action' in step && step.action}
             </div>
           </li>
         ))}
@@ -76,9 +101,20 @@ export function Welcome() {
         >
           Ver a demonstração
         </Button>
-        <Button variant="ghost" rightIcon={<ArrowRight className="h-4 w-4" />} onClick={() => setActiveRoute('accounts')}>
+        <Button variant="ghost" rightIcon={<ArrowRight className="h-4 w-4" />} onClick={() => (needsPassword ? askForPassword() : setActiveRoute('accounts'))}>
           Cadastrar contas à mão
         </Button>
+      </div>
+      <div data-testid="data-promises" data-ref="GER-15.c" className="mt-10 border-t border-[var(--border-subtle)] pt-8">
+        <h2 className="text-xl font-semibold">Seus dados ficam com você.</h2>
+        <dl className="mt-5 space-y-5">
+          {DATA_PROMISES.map((promise) => (
+            <div key={promise.title}>
+              <dt className="font-semibold">{promise.title}</dt>
+              <dd className="mt-1 max-w-[60ch] text-sm leading-relaxed text-[var(--text-secondary)]">{promise.text}</dd>
+            </div>
+          ))}
+        </dl>
       </div>
     </section>
   );

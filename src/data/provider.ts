@@ -32,6 +32,12 @@ export interface BackendStatus {
   binanceConfigured?: boolean;
   sandbox: boolean;
   b3ImportLogs: B3ImportLog[];
+  /** False while nothing was saved: the file of the database does not exist yet. */
+  hasDatabase?: boolean;
+  /** Whether only this user of the computer opens the files. Null when there is no file yet. */
+  filesProtected?: boolean | null;
+  /** The service that copies the app's folder to the internet, when there is one. */
+  cloudFolder?: string | null;
 }
 
 export interface HydrateResult {
@@ -214,6 +220,9 @@ interface StateResponse {
   binanceConfigured?: boolean;
   sandbox: boolean;
   b3ImportLogs?: B3ImportLog[];
+  hasDatabase?: boolean;
+  filesProtected?: boolean | null;
+  cloudFolder?: string | null;
   revision?: number | string;
 }
 
@@ -539,6 +548,9 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
           binanceConfigured: Boolean(payload.binanceConfigured),
           sandbox: Boolean(payload.sandbox ?? health.sandbox),
           b3ImportLogs: Array.isArray(payload.b3ImportLogs) ? payload.b3ImportLogs : [],
+          hasDatabase: payload.hasDatabase,
+          filesProtected: payload.filesProtected,
+          cloudFolder: payload.cloudFolder,
         },
       };
     } catch {
@@ -568,6 +580,9 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
         binanceConfigured: Boolean(payload.binanceConfigured),
         sandbox: Boolean(payload.sandbox),
         b3ImportLogs: Array.isArray(payload.b3ImportLogs) ? payload.b3ImportLogs : [],
+          hasDatabase: payload.hasDatabase,
+          filesProtected: payload.filesProtected,
+          cloudFolder: payload.cloudFolder,
       };
     } catch {
       this.backendOnline = false;

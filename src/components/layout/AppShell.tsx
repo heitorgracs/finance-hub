@@ -99,6 +99,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     offlineCopy,
     setSetupStatus,
     navigateToTransactions,
+    backendStatus,
   } = useFinance();
 
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -156,7 +157,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const { info: appVersion } = useAppUpdate();
   const newVersion = appVersion?.canUpdate && state.preferences.checkForUpdates !== false ? appVersion.latest?.version : undefined;
-  const pending = useMemo(() => getPendingTasks(state, newVersion), [state, newVersion]);
+  const pending = useMemo(() => getPendingTasks(state, newVersion, backendStatus.cloudFolder), [state, newVersion, backendStatus.cloudFolder]);
   const canAnswer = isReady && !isWelcome && !offlineCopy;
   const pendingTitle = getPendingTitle(pending.length);
   const toSettings = () => {
@@ -164,6 +165,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setActiveRoute('settings');
   };
   const solve: Record<PendingId, () => void> = {
+    cloud: toSettings,
     bank: toSettings,
     audit: toSettings,
     setup: () => {
