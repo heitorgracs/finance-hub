@@ -118,7 +118,7 @@ export interface HomeFacts {
 export function getHomeFacts(state: FinanceState, today: string = todayIso()): HomeFacts {
   const since = shiftDay(today, -COMPARE_DAYS);
   const past = getStateAt(state, since, today);
-  const shares = state.b3Positions.filter((p) => p.quantity > 0 && p.assetClass !== 'RENDA_FIXA');
+  const shares = state.b3Positions.filter((p) => p.quantity !== 0 && p.assetClass !== 'RENDA_FIXA');
   const worthMissing = !past
     ? 'HISTORY'
     : state.debts.some((d) => d.status === 'ACTIVE')

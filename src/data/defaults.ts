@@ -89,7 +89,6 @@ export function createEmptyState(): FinanceState {
       userName: '',
       referenceMonthlyIncome: 0,
       budgetMode: 'PERCENT',
-      financialMonthStartDay: 1,
       creditCardReferenceMode: 'purchase_month',
       autoClassifyOnSync: true,
     },

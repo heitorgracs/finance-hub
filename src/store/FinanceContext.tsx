@@ -1,10 +1,12 @@
 import type { TagSuggestion } from '../domain/bankCategories';
+import { getFirstRoute } from '../domain/goals';
 import { applySetup, type SetupChoices } from '../domain/setup';
 import React, {
   createContext,
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -16,6 +18,8 @@ import type {
   DebtContract,
   FinancialAccount,
   FinanceState,
+  PathPlan,
+  SetupDraft,
   MerchantMemoryEntry,
   PluggyItemConnection,
   RecurringTemplate,
@@ -31,9 +35,11 @@ import type {
   UserSetField,
 } from '../domain/types';
 import { applyRulesToTransactions } from '../domain/rulesEngine';
+import { replacePrimaryTag } from '../domain/replacePrimaryTag';
+import { followCofrinhoPair, linkCofrinhoPayment, withCofrinhoPairs } from '../domain/cofrinhoPayments';
 import { getLaunchDate, getOwnAmount } from '../domain/recurrences';
 import { describeSync } from '../domain/stories/accounts';
-import { formatSyncTimestampBR } from '../utils/format';
+import { formatSyncTimestampBR, setRounded } from '../utils/format';
 import { normalizeMerchantKey } from '../domain/merchantNormalizer';
 import {
   getDaysInMonth,
@@ -43,6 +49,7 @@ import {
 } from '../domain/calculations';
 import {
   defaultDataProvider,
+  isRefused,
   OFFLINE_BACKEND_STATUS,
   type B3ImportResult,
   type BackendStatus,
@@ -57,8 +64,15 @@ import { useUpdates, type UpdatesApi } from './useUpdates';
 
 const THEME_STORAGE_KEY = 'fh_theme';
 const PRIVACY_STORAGE_KEY = 'fh_privacy';
+/** Opening the app again this soon does not read the banks again. */
+const SYNC_REST = 30 * 60_000;
 
 const VALID_ROUTES: readonly RouteId[] = [
+  'path',
+  'closing',
+  'days',
+  'habits',
+  'bills',
   'home',
   'transactions',
   'budget',
@@ -177,6 +191,8 @@ function applyUserPatch(
 export interface AddTransactionOptions {
   installmentsCount?: number;
   applyRules?: boolean;
+  /** Paid straight from this cofrinho: the account keeps its balance. */
+  fromCofrinhoId?: string;
 }
 
 /** What each answer means for the reports; the bucket and tag only make sense for spending. */
@@ -255,8 +271,16 @@ export interface FinanceContextValue extends UpdatesApi {
   applyTagSuggestions: (groups: TagSuggestion[]) => void;
   /** Opens the first setup again, or leaves it for later. */
   setSetupStatus: (status: NonNullable<FinanceState['setup']>) => void;
+  /** Keeps the answers for later. Null drops them. */
+  saveSetupDraft: (draft: SetupDraft | null, status?: NonNullable<FinanceState['setup']>) => void;
   /** Saves every choice of the setup at once. False when nothing was saved. */
   confirmSetup: (choices: SetupChoices) => Promise<boolean>;
+  /** Goals and what was agreed about the months. False when nothing was saved. */
+  savePath: (path: PathPlan, done?: string) => Promise<boolean>;
+  /** Opens Hábitos on the habit of a place. */
+  openHabit: (placeKey: string) => void;
+  habitPlace: string | null;
+  clearHabitPlace: () => void;
   bulkUpdateTransactions: (
     ids: string[],
     patch: TransactionPatch
@@ -414,6 +438,8 @@ export function FinanceProvider({
 
   const stateRef = useRef(state);
   stateRef.current = state;
+  // Before any screen writes an amount
+  setRounded(state.preferences.roundTotals ?? false);
 
   const backendOnlineRef = useRef(backendStatus.online);
   backendOnlineRef.current = backendStatus.online;
@@ -450,6 +476,25 @@ export function FinanceProvider({
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
+  // Opened without an address: the first screen is the one the user chose, known only with the data
+  const hasNoAddress = useRef(typeof window !== 'undefined' && parseRouteFromHash(window.location.hash) === null);
+  useLayoutEffect(() => {
+    if (!isReady || !hasNoAddress.current) return;
+    hasNoAddress.current = false;
+    const first = getFirstRoute(stateRef.current);
+    if (activeRouteRef.current !== 'home' || first === 'home') return;
+    setActiveRouteState(first);
+    window.history.replaceState({ route: first }, '', `#/${first}`);
+  }, [isReady]);
+
+  // Before the first paint with the data, so that no amount shows by accident
+  const hasOpened = useRef(false);
+  useLayoutEffect(() => {
+    if (!isReady || hasOpened.current) return;
+    hasOpened.current = true;
+    if (stateRef.current.preferences.startHidden) setPrivacyMode(true);
+  }, [isReady]);
+
   /** Changes the state without a whole-state save, unless it was already waiting for one. */
   const setSavedState = useCallback((update: (prev: FinanceState) => FinanceState) => {
     setState((prev) => {
@@ -470,6 +515,9 @@ export function FinanceProvider({
   const connect = useCallback(async (): Promise<boolean> => {
     if (!provider.hydrate) return true;
     const result = await provider.hydrate().catch(() => null);
+    const isFirst = !hydrationCompleteRef.current;
+    // Only when nothing was read yet: what is on screen is never older than the copy
+    const copy = result || IS_DEMO ? null : ((await provider.getOfflineCopy?.().catch(() => null)) ?? null);
     hydrationCompleteRef.current = true;
     if (result) {
       isOfflineRef.current = false;
@@ -479,7 +527,11 @@ export function FinanceProvider({
       if (hasDemoAccounts(result.state)) setSelectedMonth(DEMO_MONTH);
     } else if (!IS_DEMO) {
       isOfflineRef.current = true;
-      setOfflineCopy((prev) => prev ?? provider.getOfflineCopy?.() ?? { exists: false, savedAt: null });
+      if (isFirst && copy) showServerState(copy.state);
+      setOfflineCopy((prev) => prev ?? (isFirst
+        ? { exists: copy !== null, savedAt: copy?.savedAt ?? null }
+        // What is on screen came from the server until now
+        : { exists: true, savedAt: new Date().toISOString() }));
     }
     setIsReady(true);
     return result !== null;
@@ -547,11 +599,15 @@ export function FinanceProvider({
   useEffect(() => {
     if (!provider.setSaveErrorHandler) return;
     provider.setSaveErrorHandler((err) => {
-      pushToast({
-        title: 'Falha ao salvar no banco local',
-        description: err.message,
-        variant: 'error',
-      });
+      pushToast(
+        err
+          ? {
+              title: 'A última alteração ainda não foi salva',
+              description: `Vou tentar de novo sozinho; não feche o app. ${err.message}`,
+              variant: 'error',
+            }
+          : { title: 'Alteração salva', variant: 'success' }
+      );
     });
     return () => {
       provider.setSaveErrorHandler?.(null);
@@ -560,7 +616,7 @@ export function FinanceProvider({
 
   useEffect(() => {
     if (!provider.setServerStateHandler) return;
-    provider.setServerStateHandler(({ server, resolve, conflict }) => {
+    provider.setServerStateHandler(({ server, resolve, conflict, reason }) => {
       lastServerStateRef.current = server;
       setState((prev) => {
         const localIsSaved = savedStatesRef.current.has(prev);
@@ -570,8 +626,10 @@ export function FinanceProvider({
       });
       if (conflict) {
         pushToast({
-          title: 'Os dados mudaram em outra aba',
-          description: 'Atualizei a tela; refaça a última alteração.',
+          title: reason ? 'A alteração não foi aceita' : 'Os dados mudaram em outra aba',
+          description: reason
+            ? `${reason} A tela voltou ao que está salvo.`
+            : 'Atualizei a tela; refaça a última alteração.',
           variant: 'warning',
         });
       }
@@ -580,6 +638,19 @@ export function FinanceProvider({
       provider.setServerStateHandler?.(null);
     };
   }, [provider, pushToast]);
+
+  /** A quick write failed: the change goes with the next whole save, unless it can never be accepted. */
+  const recoverWrite = useCallback(
+    (err: unknown) => {
+      if (isRefused(err) && provider.undoRefused) {
+        void provider.undoRefused(err).catch(() => setState((prev) => ({ ...prev })));
+        return;
+      }
+      // A new object is a state not known as saved
+      setState((prev) => ({ ...prev }));
+    },
+    [provider]
+  );
 
   const setTheme = useCallback((nextTheme: ThemeMode) => {
     setThemeState(nextTheme);
@@ -628,6 +699,16 @@ export function FinanceProvider({
       }
       setTxFilterPreset(preset ?? null);
       setActiveRoute('transactions');
+    },
+    [setActiveRoute]
+  );
+
+  const [habitPlace, setHabitPlace] = useState<string | null>(null);
+  const clearHabitPlace = useCallback(() => setHabitPlace(null), []);
+  const openHabit = useCallback(
+    (placeKey: string) => {
+      setHabitPlace(placeKey);
+      setActiveRoute('habits');
     },
     [setActiveRoute]
   );
@@ -693,13 +774,16 @@ export function FinanceProvider({
         };
       });
 
+      const cofrinho = current.cofrinhos?.find((c) => c.id === options?.fromCofrinhoId);
+      if (cofrinho) created = created.flatMap((tx) => linkCofrinhoPayment(tx, cofrinho, makeId('tx')));
+
       if (options?.applyRules) {
         created = applyRulesToTransactions(created, current.rules, current.buckets).transactions;
       }
 
       setState((prev) => {
         const nextAccounts = prev.accounts.map((acc) => {
-          if (acc.id !== input.accountId || acc.type === 'CREDIT_CARD') return acc;
+          if (acc.id !== input.accountId || acc.type === 'CREDIT_CARD' || cofrinho) return acc;
           const first = created[0];
           if (!first) return acc;
           const delta = first.type === 'INCOME' ? first.amount : -first.amount;
@@ -776,7 +860,7 @@ export function FinanceProvider({
           override && override.tagIds !== undefined
             ? [...override.tagIds]
             : tagIds.length > 0
-              ? [...tagIds]
+              ? replacePrimaryTag(tx.tagIds, ...tagIds)
               : tx.tagIds;
         const bucketChanged = nextBucketId !== tx.bucketId;
         const tagsChanged =
@@ -852,15 +936,7 @@ export function FinanceProvider({
               idx === 0 ? memoryEntry : undefined
             );
           }
-        })().catch((err: unknown) => {
-          const msg =
-            err instanceof Error ? err.message : 'Erro ao gravar atualização em lote.';
-          pushToast({
-            title: 'Falha ao salvar no banco local',
-            description: msg,
-            variant: 'error',
-          });
-        });
+        })().catch(recoverWrite);
       }
 
       if (targetIds.length > 0) {
@@ -991,7 +1067,7 @@ export function FinanceProvider({
 
         return {
           ...prev,
-          transactions: nextTransactions.sort(
+          transactions: followCofrinhoPair(nextTransactions, new Set([id])).sort(
             (a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id)
           ),
           ...(nextMemory !== undefined ? { merchantMemory: nextMemory } : {}),
@@ -999,15 +1075,7 @@ export function FinanceProvider({
       });
 
       if (useGranularApi && provider.patchTransaction) {
-        void provider.patchTransaction(id, sanitizedPatch).catch((err: unknown) => {
-          const msg =
-            err instanceof Error ? err.message : 'Erro ao salvar alteração da transação.';
-          pushToast({
-            title: 'Falha ao salvar no banco local',
-            description: msg,
-            variant: 'error',
-          });
-        });
+        void provider.patchTransaction(id, sanitizedPatch).catch(recoverWrite);
       }
 
       if (suggestionCandidate) {
@@ -1021,7 +1089,7 @@ export function FinanceProvider({
     (id: string) => {
       setState((prev) => {
         const target = prev.transactions.find((t) => t.id === id);
-        const nextAccounts = target
+        const nextAccounts = target && !target.cofrinhoPairId
           ? prev.accounts.map((acc) => {
               // The bank's own balance does not change because a row was deleted here
               if (acc.id !== target.accountId || acc.type === 'CREDIT_CARD' || target.pluggyTransactionId) {
@@ -1039,7 +1107,7 @@ export function FinanceProvider({
         return {
           ...prev,
           accounts: nextAccounts,
-          ...withoutTransactions(prev, new Set([id])),
+          ...withoutTransactions(prev, withCofrinhoPairs(prev.transactions, new Set([id]))),
         };
       });
 
@@ -1074,6 +1142,7 @@ export function FinanceProvider({
           const row: Transaction = {
             ...original,
             code: undefined,
+            cofrinhoPairId: undefined,
             id: `${id}-split-${idx + 1}-${Date.now().toString(36)}`,
             description: part.description.trim() || `${original.description} (${idx + 1}/${parts.length})`,
             amount: round2(Math.abs(part.amount)),
@@ -1128,15 +1197,7 @@ export function FinanceProvider({
       });
 
       if (useGranularApi && provider.bulkUpdateTransactionsApi) {
-        void provider.bulkUpdateTransactionsApi(ids, patch).catch((err: unknown) => {
-          const msg =
-            err instanceof Error ? err.message : 'Erro ao salvar atualização em lote.';
-          pushToast({
-            title: 'Falha ao salvar no banco local',
-            description: msg,
-            variant: 'error',
-          });
-        });
+        void provider.bulkUpdateTransactionsApi(ids, patch).catch(recoverWrite);
       }
 
       pushToast({
@@ -1149,6 +1210,13 @@ export function FinanceProvider({
 
   const setSetupStatus = useCallback((setup: NonNullable<FinanceState['setup']>) => {
     setState((prev) => ({ ...prev, setup }));
+  }, []);
+
+  const saveSetupDraft = useCallback((draft: SetupDraft | null, setup?: NonNullable<FinanceState['setup']>) => {
+    setState((prev) => {
+      const { setupDraft: _, ...rest } = prev;
+      return { ...rest, ...(draft ? { setupDraft: draft } : {}), ...(setup ? { setup } : {}) };
+    });
   }, []);
 
   const confirmSetup = useCallback(
@@ -1206,13 +1274,7 @@ export function FinanceProvider({
           variant: 'success',
         });
       if (!save) return done();
-      void Promise.all(changes.map(({ ids, patch }) => save(ids, patch))).then(done, (err: unknown) =>
-        pushToast({
-          title: 'Falha ao salvar no banco local',
-          description: err instanceof Error ? err.message : 'Erro ao salvar as tags.',
-          variant: 'error',
-        })
-      );
+      void Promise.all(changes.map(({ ids, patch }) => save(ids, patch))).then(done, recoverWrite);
     },
     [provider, pushToast]
   );
@@ -1222,7 +1284,7 @@ export function FinanceProvider({
       if (ids.length === 0) return;
       const idSet = new Set(ids);
 
-      setState((prev) => ({ ...prev, ...withoutTransactions(prev, idSet) }));
+      setState((prev) => ({ ...prev, ...withoutTransactions(prev, withCofrinhoPairs(prev.transactions, idSet)) }));
 
       pushToast({
         title: `${ids.length} transações excluídas`,
@@ -1645,14 +1707,7 @@ export function FinanceProvider({
       }));
 
       if (useGranularApi && provider.createTagApi) {
-        void provider.createTagApi(created).catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : 'Erro ao salvar tag.';
-          pushToast({
-            title: 'Falha ao salvar no banco local',
-            description: msg,
-            variant: 'error',
-          });
-        });
+        void provider.createTagApi(created).catch(recoverWrite);
       }
 
       pushToast({
@@ -1688,14 +1743,7 @@ export function FinanceProvider({
       }));
 
       if (useGranularApi && provider.updateTagApi) {
-        void provider.updateTagApi(id, normalizedPatch).catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : 'Erro ao atualizar tag.';
-          pushToast({
-            title: 'Falha ao salvar no banco local',
-            description: msg,
-            variant: 'error',
-          });
-        });
+        void provider.updateTagApi(id, normalizedPatch).catch(recoverWrite);
       }
 
       pushToast({ title: 'Tag atualizada', variant: 'success' });
@@ -1729,14 +1777,7 @@ export function FinanceProvider({
       }));
 
       if (useGranularApi && provider.deleteTagApi) {
-        void provider.deleteTagApi(id).catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : 'Erro ao excluir tag.';
-          pushToast({
-            title: 'Falha ao salvar no banco local',
-            description: msg,
-            variant: 'error',
-          });
-        });
+        void provider.deleteTagApi(id).catch(recoverWrite);
       }
 
       pushToast({ title: 'Tag excluída', variant: 'info' });
@@ -1784,14 +1825,7 @@ export function FinanceProvider({
       }));
 
       if (useGranularApi && provider.createBucketApi) {
-        void provider.createBucketApi(created).catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : 'Erro ao salvar balde.';
-          pushToast({
-            title: 'Falha ao salvar no banco local',
-            description: msg,
-            variant: 'error',
-          });
-        });
+        void provider.createBucketApi(created).catch(recoverWrite);
       }
 
       pushToast({
@@ -1868,14 +1902,7 @@ export function FinanceProvider({
       });
 
       if (useGranularApi && provider.updateBucketApi) {
-        void provider.updateBucketApi(id, normalizedPatch).catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : 'Erro ao atualizar balde.';
-          pushToast({
-            title: 'Falha ao salvar no banco local',
-            description: msg,
-            variant: 'error',
-          });
-        });
+        void provider.updateBucketApi(id, normalizedPatch).catch(recoverWrite);
       }
 
       pushToast({ title: 'Balde atualizado', variant: 'success' });
@@ -1927,14 +1954,7 @@ export function FinanceProvider({
       });
 
       if (useGranularApi && provider.deleteBucketApi) {
-        void provider.deleteBucketApi(id).catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : 'Erro ao excluir balde.';
-          pushToast({
-            title: 'Falha ao salvar no banco local',
-            description: msg,
-            variant: 'error',
-          });
-        });
+        void provider.deleteBucketApi(id).catch(recoverWrite);
       }
 
       pushToast({ title: 'Balde removido', variant: 'info' });
@@ -1993,19 +2013,31 @@ export function FinanceProvider({
       });
 
       if (useGranularApi && provider.updateCofrinhoApi) {
-        void provider.updateCofrinhoApi(id, patch).then(showCofrinhos).catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : 'Erro ao atualizar cofrinho.';
-          pushToast({
-            title: 'Falha ao salvar no banco local',
-            description: msg,
-            variant: 'error',
-          });
-        });
+        void provider.updateCofrinhoApi(id, patch).then(showCofrinhos).catch(recoverWrite);
       }
 
       pushToast({ title: 'Cofrinho atualizado', variant: 'success' });
     },
     [provider, pushToast, showCofrinhos]
+  );
+
+  const savePath = useCallback(
+    async (path: PathPlan, done = 'Destinos gravados'): Promise<boolean> => {
+      try {
+        if (backendOnlineRef.current && provider.savePathApi) showServerState((await provider.savePathApi(path)).state);
+        else setState((prev) => ({ ...prev, path }));
+        pushToast({ title: done, variant: 'success' });
+        return true;
+      } catch (err) {
+        pushToast({
+          title: 'Nada foi gravado',
+          description: err instanceof Error ? err.message : 'Tente de novo.',
+          variant: 'error',
+        });
+        return false;
+      }
+    },
+    [provider, pushToast, showServerState]
   );
 
   const changeCofrinhos = useCallback(
@@ -2336,6 +2368,8 @@ export function FinanceProvider({
     }
     if (!provider.getBackendStatus) return;
     const status = await provider.getBackendStatus();
+    // Reads the data again, or shows that the server is off
+    if (!status.online && provider.hydrate && (await connect())) return;
     setBackendStatus(status);
   }, [connect, provider]);
 
@@ -2597,6 +2631,17 @@ export function FinanceProvider({
     }
   }, [isSyncing, provider, selectedMonth, pushToast]);
 
+  // Once per opening, unless the banks were read a moment ago
+  const hasLooked = useRef(false);
+  useEffect(() => {
+    if (!isReady || !backendStatus.online || hasLooked.current) return;
+    hasLooked.current = true;
+    const { preferences, connections, setup } = stateRef.current;
+    if (!preferences.syncOnOpen || connections.length === 0 || setup === 'PENDING' || backendStatus.mode !== 'REAL') return;
+    const last = Math.max(0, ...connections.map((c) => Date.parse(c.lastSyncedAt) || 0));
+    if (Date.now() - last > SYNC_REST) void syncAll();
+  }, [isReady, backendStatus.online, backendStatus.mode, syncAll]);
+
   const resetDemoData = useCallback(() => {
     if (backendStatus.online && provider.resetToSeedAsync) {
       void provider
@@ -2689,7 +2734,12 @@ export function FinanceProvider({
       splitTransaction,
       applyTagSuggestions,
       setSetupStatus,
+      saveSetupDraft,
       confirmSetup,
+      savePath,
+      openHabit,
+      habitPlace,
+      clearHabitPlace,
       bulkUpdateTransactions,
       bulkDeleteTransactions,
       toggleInternalTransfer,
@@ -2783,7 +2833,12 @@ export function FinanceProvider({
       splitTransaction,
       applyTagSuggestions,
       setSetupStatus,
+      saveSetupDraft,
       confirmSetup,
+      savePath,
+      openHabit,
+      habitPlace,
+      clearHabitPlace,
       bulkUpdateTransactions,
       bulkDeleteTransactions,
       toggleInternalTransfer,

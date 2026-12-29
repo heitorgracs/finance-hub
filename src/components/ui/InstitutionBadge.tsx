@@ -53,14 +53,13 @@ export function resolveInstitutionDisplay(
     institution = 'Mercado Pago';
     logoSrc = '/logos/mercado-pago.png';
     color = '#009EE3';
-  } else if (
-    /\brico\b/.test(combined) ||
-    /\bxp\b/.test(combined) ||
-    combined.includes('xp investimentos')
-  ) {
+  } else if (/\brico\b/.test(combined)) {
     institution = 'Rico';
     logoSrc = '/logos/rico.png';
     color = '#FF5500';
+  } else if (/\bxp\b/.test(combined)) {
+    institution = 'XP';
+    color = '#D4AF37';
   } else {
     if (!institution) {
       institution = stripNoise(rawAccountName || '') || 'Instituição';
@@ -87,6 +86,10 @@ export function resolveInstitutionDisplay(
       accountType === 'CREDIT_CARD'
         ? 'Cartão Rico'
         : accountLabel.replace(/\bxp\b/gi, 'Rico').trim() || 'Conta Rico';
+  }
+
+  if (institution === 'XP' && (!accountLabel || /^xp$/i.test(accountLabel))) {
+    accountLabel = accountType === 'CREDIT_CARD' ? 'Cartão XP' : 'Conta XP';
   }
 
   if (isCaixa && (!accountLabel || /^caixa\b/i.test(accountLabel))) {

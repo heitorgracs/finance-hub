@@ -16,6 +16,10 @@ export interface CofrinhoBarsProps {
   reported?: ReadonlySet<string> | null;
   /** New cofrinho -> name of the one it seems to continue. */
   continues?: ReadonlyMap<string, string>;
+  /** The least that left each cofrinho without a record. */
+  gaps?: ReadonlyMap<string, number>;
+  onExplainGap?: (id: string) => void;
+  onIgnoreGap?: (id: string, gap: number) => void;
   /** Absent when there is nothing saved to edit. */
   onEdit?: (cofrinho: CofrinhoYieldSummary) => void;
   masked: boolean;
@@ -24,23 +28,23 @@ export interface CofrinhoBarsProps {
 const ROW =
   'grid grid-cols-[minmax(0,1fr)_auto_36px] items-center gap-x-3 md:grid-cols-[minmax(0,250px)_minmax(0,1fr)_120px_130px_36px] md:gap-x-6';
 
-const KINDS: Record<CofrinhoPurpose, { label: string; color: string }> = {
-  INVESTMENT: { label: 'investimento', color: 'var(--semantic-invest)' },
-  SAVINGS: { label: 'dinheiro guardado', color: 'var(--semantic-save)' },
+const KINDS: Record<CofrinhoPurpose, string> = {
+  INVESTMENT: 'conta na meta de investimento',
+  SAVINGS: 'fora das metas',
 };
+const COLOR = 'var(--semantic-save)';
 
 const balanceOf = (c: CofrinhoYieldSummary) => c.currentBalance ?? c.netFlow;
 const rate = (value: number) => `${String(value).replace('.', ',')}%`;
 
 /** Cofrinhos by balance on one scale. Someone else's comes after a rule, hollow and out of the sums. */
-export function CofrinhoBars({ cofrinhos, snapshots, monthYield, monthName, reported, continues, onEdit, masked }: CofrinhoBarsProps) {
+export function CofrinhoBars({ cofrinhos, snapshots, monthYield, monthName, reported, continues, gaps, onExplainGap, onIgnoreGap, onEdit, masked }: CofrinhoBarsProps) {
   const { press, hide } = usePressTip();
   const grown = useGrown();
   const [on, setOn] = useState<string | null>(null);
   const own = cofrinhos.filter((c) => !c.excludeFromTotals);
   const others = cofrinhos.filter((c) => c.excludeFromTotals);
   const kindOf = (c: CofrinhoYieldSummary) => snapshots.get(c.id)?.purpose ?? 'INVESTMENT';
-  const kinds = [...new Set(own.map(kindOf))];
   const max = Math.max(...cofrinhos.map(balanceOf), 0) || 1;
   const money = (value: number) => formatBRL(value, { masked });
 
@@ -52,7 +56,7 @@ export function CofrinhoBars({ cofrinhos, snapshots, monthYield, monthName, repo
         c.cdiPercent > 0 ? c.rateLabel : 'taxa não informada',
         !c.excludeFromTotals &&
           snapshots.has(c.id) &&
-          KINDS[kindOf(c)].label,
+          KINDS[kindOf(c)],
         c.currentBalance !== undefined
           ? c.lastUpdatedDate && `saldo de ${formatDateBR(c.lastUpdatedDate)}`
           : 'saldo pelas movimentações',
@@ -90,10 +94,10 @@ export function CofrinhoBars({ cofrinhos, snapshots, monthYield, monthName, repo
 
   const renderRow = (c: CofrinhoYieldSummary) => {
     const handlers = press(() => describe(c));
-    const { color } = KINDS[kindOf(c)];
     const estimate = monthYield.get(c.id) ?? 0;
     const reserveId = snapshots.get(c.id)?.pluggyReserveId;
     const previous = continues?.get(c.id);
+    const gap = gaps?.get(c.id);
     const question = previous
       ? `É o ${previous}?`
       : reported && reserveId && !reported.has(reserveId)
@@ -119,7 +123,7 @@ export function CofrinhoBars({ cofrinhos, snapshots, monthYield, monthName, repo
         }}
         className={cn(
           ROW,
-          'gap-y-2 rounded-[6px] py-3 text-sm transition-opacity duration-150 focus-visible:shadow-[var(--focus-ring)] focus-visible:outline-none'
+          'gap-y-2 rounded-[6px] py-[7px] text-sm transition-opacity duration-150 focus-visible:shadow-[var(--focus-ring)] focus-visible:outline-none'
         )}
         style={{ opacity: on && on !== c.id ? 0.25 : 1 }}
       >
@@ -141,6 +145,28 @@ export function CofrinhoBars({ cofrinhos, snapshots, monthYield, monthName, repo
               {question}
             </button>
           )}
+          {gap !== undefined && (
+            <p data-ref="REN-03.d" data-testid={`cofrinho-gap-${c.id}`} className="text-xs text-[var(--text-secondary)]">
+              Falta registrar uma saída de {money(gap)} ou mais.{' '}
+              {[
+                { label: 'Registrar', run: () => onExplainGap?.(c.id) },
+                { label: 'Ignorar', run: () => onIgnoreGap?.(c.id, gap) },
+              ].map(({ label, run }) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    hide();
+                    run();
+                  }}
+                  className="mr-2 font-medium text-[var(--text-primary)] underline underline-offset-4"
+                >
+                  {label}
+                </button>
+              ))}
+            </p>
+          )}
         </div>
         <div className="order-last col-span-full h-5 md:order-none md:col-span-1" aria-hidden="true">
           <div
@@ -151,7 +177,7 @@ export function CofrinhoBars({ cofrinhos, snapshots, monthYield, monthName, repo
             style={{
               width: grown ? `${(Math.max(0, balanceOf(c)) / max) * 100}%` : 0,
               minWidth: 2,
-              background: c.excludeFromTotals ? undefined : color,
+              background: c.excludeFromTotals ? undefined : COLOR,
             }}
           />
         </div>
@@ -192,16 +218,7 @@ export function CofrinhoBars({ cofrinhos, snapshots, monthYield, monthName, repo
   return (
     <div onPointerLeave={() => setOn(null)}>
       <div className={cn(ROW, 'text-xs text-[var(--text-secondary)]')} aria-hidden="true">
-        <span className="col-span-full flex gap-x-4 md:col-span-1 md:col-start-2">
-          {kinds.length > 1 &&
-            kinds.map((kind) => (
-              <span key={kind} className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-4 rounded-[2px]" style={{ background: KINDS[kind].color }} />
-                {KINDS[kind].label}
-              </span>
-            ))}
-        </span>
-        <span className="hidden text-right md:block">Saldo</span>
+        <span className="hidden text-right md:col-start-3 md:block">Saldo</span>
         <span className="hidden whitespace-nowrap text-right md:block">
           {monthYield.size > 0 && `${monthName}, estimado`}
         </span>

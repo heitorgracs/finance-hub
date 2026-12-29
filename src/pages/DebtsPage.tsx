@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronDown, Plus, Trash2 } from 'lucide-react';
+import { DebtExtra, Installments } from '../components/accounts/DebtExtra';
+import { payDebt } from '../domain/goals';
 import { NewDebtModal } from '../components/accounts/NewDebtModal';
 import { Story } from '../components/accounts/Story';
 import { useInfoTip } from '../components/accounts/useInfoTip';
@@ -10,7 +12,6 @@ import { todayIso } from '../domain/localDate';
 import { getMonthTitle } from '../domain/narrative';
 import { getDebtEndMonth, getDebtsStory, getInstallmentsLeft } from '../domain/stories/accounts';
 import type { DebtContract } from '../domain/types';
-import { useTweened } from '../hooks/useTweened';
 import { useFinance } from '../store/FinanceContext';
 import { cn, formatBRL, formatDateBR, formatNumberBR } from '../utils/format';
 
@@ -54,7 +55,7 @@ export function DebtsPage() {
       />
 
       {active.length > 0 && (
-        <div data-ref="DIV-04" className="mt-10 border-t border-[var(--border-subtle)]">
+        <div data-ref="DIV-04" className="mt-6 border-t border-[var(--border-subtle)]">
           {active.map((debt) => (
             <DebtRow key={debt.id} debt={debt} inHeadline={active.length === 1} />
           ))}
@@ -62,12 +63,12 @@ export function DebtsPage() {
       )}
 
       {paidOff.length > 0 && (
-        <div data-ref="DIV-05" className={cn('border-b border-[var(--border-subtle)]', active.length === 0 && 'mt-10 border-t')}>
+        <div data-ref="DIV-05" className={cn('border-b border-[var(--border-subtle)]', active.length === 0 && 'mt-6 border-t')}>
           <button
             type="button"
             aria-expanded={paidOffOpen}
             onClick={() => setPaidOffOpen((prev) => !prev)}
-            className="flex min-h-14 w-full items-center gap-2 text-left text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            className="flex min-h-10 w-full items-center gap-2 text-left text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
             <ChevronDown className={cn('h-4 w-4 transition-transform', paidOffOpen && 'rotate-180')} />
             {paidOff.length === 1 ? '1 contrato quitado' : `${paidOff.length} contratos quitados`}
@@ -92,15 +93,15 @@ function DebtRow({ debt, inHeadline = false }: { debt: DebtContract; inHeadline?
   const isPaidOff = debt.status === 'PAID_OFF';
   const left = getInstallmentsLeft(debt);
   const end = getDebtEndMonth(debt);
-  const paidShare =
-    debt.totalInstallments > 0 ? ((debt.totalInstallments - left) / debt.totalInstallments) * 100 : isPaidOff ? 100 : 0;
-  const target = useMemo(() => new Map([['paid', paidShare]]), [paidShare]);
-  const paid = useTweened(target).get('paid') ?? 0;
+  const today = todayIso();
+  const [extra, setExtra] = useState(0);
+  const contract = { installment: debt.monthlyInstallment, left, rate: debt.interestRateMonthly };
+  const gone = !isPaidOff && extra > 0 ? Math.max(0, payDebt(contract, 0).months - payDebt(contract, extra).months) : 0;
 
   return (
     <article
       data-testid={`debt-card-${debt.id}`} data-ref="DIV-04.a"
-      className="border-b border-[var(--border-subtle)] py-7 last:border-b-0"
+      className="border-b border-[var(--border-subtle)] py-5 last:border-b-0"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-x-8 gap-y-1">
         <div className="min-w-0">
@@ -126,7 +127,7 @@ function DebtRow({ debt, inHeadline = false }: { debt: DebtContract; inHeadline?
       <button
         type="button"
         aria-label={`${debt.paidInstallments} de ${debt.totalInstallments} parcelas pagas`}
-        className="mt-5 flex h-12 w-full gap-[3px] rounded-[8px] transition-transform duration-150 hover:scale-y-[1.06]"
+        className="mt-5 block w-full rounded-[4px]"
         {...info(
           <TipContent
             masked={masked}
@@ -142,22 +143,7 @@ function DebtRow({ debt, inHeadline = false }: { debt: DebtContract; inHeadline?
           />
         )}
       >
-        {paid > 0 && (
-          <span
-            className={cn('rounded-l-[8px] bg-[var(--flow-other)]', paid >= 100 && 'rounded-r-[8px]')}
-            style={{ flex: `${paid} 1 0%` }}
-          />
-        )}
-        {paid < 100 && (
-          <span
-            className={cn('rounded-r-[8px] border-[1.5px] border-[var(--semantic-expense)]', paid <= 0 && 'rounded-l-[8px]')}
-            style={{
-              flex: `${100 - paid} 1 0%`,
-              backgroundImage:
-                'repeating-linear-gradient(135deg, var(--semantic-expense) 0 1.5px, transparent 1.5px 7px)',
-            }}
-          />
-        )}
+        <Installments debt={debt} gone={gone} />
       </button>
       <div className="mt-2 flex justify-between gap-4 text-xs text-[var(--text-secondary)]">
         <span>
@@ -171,6 +157,8 @@ function DebtRow({ debt, inHeadline = false }: { debt: DebtContract; inHeadline?
           </span>
         )}
       </div>
+
+      {!isPaidOff && left > 1 && debt.monthlyInstallment > 0 && <DebtExtra debt={debt} extra={extra} onChange={setExtra} today={today} />}
 
       {debt.notes && <p className="mt-3 max-w-[72ch] text-sm text-[var(--text-secondary)]">{debt.notes}</p>}
 

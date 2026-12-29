@@ -1,6 +1,7 @@
-import { classifyMonthTransactions, getThirdPartyDeposits, round2 } from './calculations';
+import { classifyMonthTransactions, getThirdPartyDeposits, readsClassification, round2 } from './calculations';
 import { currentMonth, todayIso } from './localDate';
 import { normalizeMerchantKey } from './merchantNormalizer';
+import { createKeeper, getOrAdd, getTransactionsByMonth, groupBy, keepByState, keepByText } from './stateCache';
 import type { FinanceState, RecurrenceShare, RecurringTemplate, Transaction } from './types';
 
 /** How far back the app looks for what repeats. */
@@ -70,14 +71,14 @@ const mostCommon = <T>(values: T[]): T => {
 const isNear = (a: number, b: number, tolerance = 0.02) => Math.abs(a - b) <= Math.max(0.05, b * tolerance);
 
 /** The same payee whatever the way it was paid: Pix, QR code, bill or card. */
-export function getPayeeText(description: string): string {
-  return normalizeMerchantKey(
+export const getPayeeText = keepByText((description) =>
+  normalizeMerchantKey(
     description.replace(/^\s*pagamento\s+(com\s+qr\s+pix|com\s+pix|de\s+conta|de\s+boleto)\s+/i, '')
-  );
-}
+  )
+);
 
 /** Banks cut long names at different lengths, so the first words are what stays the same. */
-const getPayeeKey = (text: string) => text.split(' ').slice(0, 3).join(' ');
+const getPayeeKey = keepByText((text) => text.split(' ').slice(0, 3).join(' '));
 
 function getPayeeWords(tx: Transaction): string[] {
   const raw = tx.description
@@ -92,12 +93,17 @@ function getPayeeWords(tx: Transaction): string[] {
     .map((w) => (w.length <= 3 ? w : w[0].toUpperCase() + w.slice(1).toLowerCase()));
 }
 
-const getPayeeName = (tx: Transaction) => getPayeeWords(tx).slice(0, 3).join(' ') || tx.description;
+const getPayeeName = (tx: Transaction) => getPayeeWords(tx).slice(0, 3).join(' ').replace(/( (de|do|da|dos|das|em|no|na|e))+$/i, '') || tx.description;
+/** The same place whatever the way it was paid, and how to call it. */
+export const getPayee = (tx: Transaction) => ({ key: getPayeeKey(getPayeeText(tx.description)), name: getPayeeName(tx) });
 export const getFullPayeeName = (tx: Transaction) => getPayeeWords(tx).join(' ') || tx.description;
 
-function getPayments(state: FinanceState, months: string[], today: string, type: 'INCOME' | 'EXPENSE'): Payment[] {
-  return months.flatMap((month) =>
-    classifyMonthTransactions(state, month).flatMap(({ tx, kind, amount, bucketId, tagIds, covered = 0 }) => {
+const keepPayments = createKeeper<Payment[]>();
+
+function getMonthPayments(state: FinanceState, month: string, today: string, type: 'INCOME' | 'EXPENSE'): Payment[] {
+  const items = classifyMonthTransactions(state, month);
+  return keepPayments(items, [today, type], () =>
+    items.flatMap(({ tx, kind, amount, bucketId, tagIds, covered = 0 }) => {
       if (kind !== type || tx.date > today) return [];
       const text = getPayeeText(tx.description);
       return [{ tx, month, own: amount, total: round2(amount + covered), text, key: getPayeeKey(text), tagIds, bucketId }];
@@ -105,10 +111,59 @@ function getPayments(state: FinanceState, months: string[], today: string, type:
   );
 }
 
+const getPayments = (state: FinanceState, months: string[], today: string, type: 'INCOME' | 'EXPENSE') =>
+  months.flatMap((month) => getMonthPayments(state, month, today, type));
+
+const keepOccurrences = createKeeper<Map<RecurringTemplate, Occurrence[]>>();
+
+interface PaymentIndex {
+  byText: Map<string, number[]>;
+  /** The names that have each word. */
+  byWord: Map<string, string[]>;
+  byTag: Map<string, number[]>;
+  byRecurrence: Map<string, number[]>;
+  byId: Map<string, number>;
+}
+const keepIndex = createKeeper<PaymentIndex>();
+
+/** Where in the list of the month each name, tag and bill is. */
+const indexPayments = (payments: Payment[]): PaymentIndex =>
+  keepIndex(payments, [], () => {
+    const index: PaymentIndex = { byText: new Map(), byWord: new Map(), byTag: new Map(), byRecurrence: new Map(), byId: new Map() };
+    payments.forEach((p, at) => {
+      getOrAdd(index.byText, p.text, () => []).push(at);
+      for (const id of new Set(p.tagIds)) getOrAdd(index.byTag, id, () => []).push(at);
+      if (p.tx.recurrenceId) getOrAdd(index.byRecurrence, p.tx.recurrenceId, () => []).push(at);
+      index.byId.set(p.tx.id, at);
+    });
+    for (const text of index.byText.keys()) {
+      for (const word of new Set(text.split(' '))) getOrAdd(index.byWord, word, () => []).push(text);
+    }
+    return index;
+  });
+
+/** What was paid of a bill, one entry for each month that has it. */
+function findOccurrences(state: FinanceState, rec: RecurringTemplate, months: string[], today: string): Occurrence[] {
+  const tagId = rec.match?.tagId;
+  const names = getMatchNames(rec);
+  return months.flatMap((month) => {
+    const payments = getMonthPayments(state, month, today, rec.type);
+    const known = keepOccurrences(payments, [], () => new Map());
+    return getOrAdd(known, rec, () => {
+      // Same answer as `createMatcher`, without asking every payment of every month
+      const { byText, byWord, byTag, byRecurrence, byId } = indexPayments(payments);
+      const named = tagId ? (byTag.get(tagId) ?? []) : names.flatMap((name) =>
+            (byWord.get(name.split(' ')[0]) ?? []).flatMap((text) => (hasName(text, name) ? byText.get(text)! : []))
+          );
+      const linked = rec.linked?.[month] === undefined ? undefined : byId.get(rec.linked[month]);
+      const places = new Set([...named, ...(byRecurrence.get(rec.id) ?? []), ...(linked === undefined ? [] : [linked])]);
+      return toOccurrences([...places].sort((a, b) => a - b).map((at) => payments[at]));
+    });
+  });
+}
+
 function toOccurrences(list: Payment[]): Occurrence[] {
-  const byMonth = new Map<string, Payment[]>();
-  for (const p of list) byMonth.set(p.month, [...(byMonth.get(p.month) ?? []), p]);
-  return [...byMonth]
+  return [...groupBy(list, (p) => p.month)]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([month, items]) => ({
       month,
@@ -137,6 +192,7 @@ function findPartsGiven(months: Occurrence[], given: (Payment & { to: string })[
 
 function getGiven(state: FinanceState, payments: Payment[]) {
   const owners = getThirdPartyDeposits(state);
+  if (owners.size === 0) return [];
   return payments.flatMap((p) => {
     const to = owners.get(p.tx.id);
     return to ? [{ ...p, to }] : [];
@@ -153,7 +209,7 @@ export function getRecurrenceSuggestions(state: FinanceState, today: string = to
   const refused = new Set(state.dismissedRecurrences ?? []);
   const taken = new Set(
     state.recurrences.flatMap((rec) =>
-      rec.type === 'EXPENSE' ? all.filter((p) => isMatch(rec, p)).map((p) => p.tx.id) : []
+      rec.type === 'EXPENSE' ? all.filter(createMatcher(rec)).map((p) => p.tx.id) : []
     )
   );
   const free = all.filter((p) => !taken.has(p.tx.id) && !givenIds.has(p.tx.id));
@@ -180,8 +236,10 @@ export function getRecurrenceSuggestions(state: FinanceState, today: string = to
     list.forEach((p) => used.add(p.tx.id));
   };
 
-  const byPayee = new Map<string, Payment[]>();
-  for (const p of free) if (p.key) byPayee.set(p.key, [...(byPayee.get(p.key) ?? []), p]);
+  const byPayee = groupBy(
+    free.filter((p) => p.key),
+    (p) => p.key
+  );
   for (const [key, list] of byPayee) {
     const paid = toOccurrences(list);
     if (paid.length < 2 || list.length > paid.length * 1.4) continue;
@@ -224,7 +282,7 @@ export function getRecurrenceSuggestions(state: FinanceState, today: string = to
   const byTag = new Map<string, Payment[]>();
   for (const p of free) {
     if (used.has(p.tx.id) || p.tx.installment) continue;
-    for (const id of p.tagIds) byTag.set(id, [...(byTag.get(id) ?? []), p]);
+    for (const id of p.tagIds) getOrAdd(byTag, id, () => []).push(p);
   }
   for (const [tagId, list] of byTag) {
     const tag = state.tags.find((t) => t.id === tagId);
@@ -243,11 +301,20 @@ export function getRecurrenceSuggestions(state: FinanceState, today: string = to
   return found.filter((s) => !refused.has(s.key)).sort((a, b) => b.amount - a.amount);
 }
 
-function isMatch(rec: RecurringTemplate, p: Payment): boolean {
-  if (p.tx.recurrenceId === rec.id || rec.linked?.[p.month] === p.tx.id) return true;
-  if (rec.match?.tagId) return p.tagIds.includes(rec.match.tagId);
-  const names = rec.match?.names?.length ? rec.match.names : [getPayeeText(rec.description)];
-  return names.some((name) => name.length > 1 && ` ${p.text} `.includes(` ${name} `));
+/** Tells which payments are of this bill. */
+const getMatchNames = (rec: RecurringTemplate): string[] =>
+  (rec.match?.names?.length ? rec.match.names : [getPayeeText(rec.description)]).filter((name) => name.length > 1);
+/** Whole words only. */
+const hasName = (text: string, name: string) => ` ${text} `.includes(` ${name} `);
+
+function createMatcher(rec: RecurringTemplate): (p: Payment) => boolean {
+  const tagId = rec.match?.tagId;
+  const names = getMatchNames(rec);
+  const isNamed = keepByText((text) => names.some((name) => hasName(text, name)));
+  return (p) =>
+    p.tx.recurrenceId === rec.id ||
+    rec.linked?.[p.month] === p.tx.id ||
+    (tagId ? p.tagIds.includes(tagId) : isNamed(p.text));
 }
 
 /** The part of the bill that is the user's. */
@@ -257,10 +324,13 @@ export function getOwnAmount(rec: Pick<RecurringTemplate, 'amount' | 'share'>): 
 }
 
 /** What the next bill should cost: the last one, or the middle of the last three when they jump. */
+/** Payments that tell the usual amount of a bill. */
+const EXPECTED_FROM = 3;
+
 function getExpected(totals: number[], fallback: number): number {
   if (totals.length === 0) return fallback;
   const last = totals.at(-1)!;
-  const middle = median(totals.slice(-3));
+  const middle = median(totals.slice(-EXPECTED_FROM));
   return isNear(last, middle, 0.1) ? last : round2(middle);
 }
 
@@ -292,6 +362,27 @@ export interface RecurrenceView {
   over: number;
 }
 
+/** What was paid of a bill, with the whole amount when only the user's part went out. */
+function findBills(
+  state: FinanceState,
+  rec: RecurringTemplate,
+  months: string[],
+  today: string,
+  givenTo: ReadonlyMap<string, string>
+): Occurrence[] {
+  const parts = rec.share?.parts;
+  return findOccurrences(state, rec, months, today).map((m): Occurrence => {
+    // Money given to whoever pays the bill is only the user's part of it
+    const to = rec.share && m.ids.map((id) => givenTo.get(id)).find((name) => name !== undefined);
+    const isPart = to !== undefined || (rec.share?.settle === 'THEY_PAY' && !m.covered);
+    if (!isPart || !parts) return m;
+    return { ...m, total: round2(m.own * parts), ...(to ? { paidTo: to } : {}) };
+  });
+}
+
+/** Money given to someone that is the user's part of a bill, recognised by its amount. */
+const isPartOf = (given: Payment, part: number) => part > 0 && isNear(given.own, part, 0.05);
+
 /** What the bank sent for each confirmed recurrence, up to `month`. */
 export function getRecurrenceViews(
   state: FinanceState,
@@ -302,27 +393,18 @@ export function getRecurrenceViews(
   const now = today.slice(0, 7);
   // One more window behind tells whether it already existed
   const window = Array.from({ length: count + WINDOW }, (_, i) => addMonths(month, i - count - WINDOW + 1));
-  const payments = {
-    INCOME: state.recurrences.some((r) => r.type === 'INCOME') ? getPayments(state, window, today, 'INCOME') : [],
-    EXPENSE: getPayments(state, window, today, 'EXPENSE'),
-  };
-  const given = getGiven(state, payments.EXPENSE);
+  const given = getGiven(state, getPayments(state, window, today, 'EXPENSE'));
+  const givenTo = new Map(given.map((p) => [p.tx.id, p.to]));
 
   return state.recurrences.map((rec) => {
     const parts = rec.share?.parts;
-    const found = toOccurrences(payments[rec.type].filter((p) => isMatch(rec, p))).map((m): Occurrence => {
-      // Money given to whoever pays the bill is only the user's part of it
-      const to = rec.share && given.find((p) => m.ids.includes(p.tx.id))?.to;
-      const isPart = to !== undefined || (rec.share?.settle === 'THEY_PAY' && !m.covered);
-      if (!isPart || !parts) return m;
-      return { ...m, total: round2(m.own * parts), ...(to ? { paidTo: to } : {}) };
-    });
+    const found = findBills(state, rec, window, today, givenTo);
     const known = new Map(found.map((m) => [m.month, m]));
     if (rec.share) {
       const usual = getExpected(found.map((m) => m.total), rec.amount);
       const part = getOwnAmount({ amount: usual, share: rec.share });
       for (const p of given) {
-        if (!known.has(p.month) && part > 0 && isNear(p.own, part, 0.05)) {
+        if (!known.has(p.month) && isPartOf(p, part)) {
           known.set(p.month, { month: p.month, date: p.tx.date, total: parts ? round2(p.own * parts) : usual, own: p.own, ids: [p.tx.id], paidTo: p.to });
         }
       }
@@ -347,33 +429,61 @@ export function getRecurrenceViews(
   });
 }
 
-const recurringOf = new WeakMap<Transaction[], { today: string; recurrences: unknown; tags: unknown; shares: ReadonlyMap<string, number> }>();
+const sharesByDay = keepByState(
+  (_state: FinanceState) => ({
+    months: new Map<string, [string, number][]>(),
+    parts: new Map<string, number>(),
+  }),
+  (state) => [...readsClassification(state), state.recurrences, state.tags]
+);
 
 /**
- * Every payment of a confirmed bill, with what it takes from each of its tags. Null while no
- * bill is confirmed: nothing can be told apart yet.
+ * The payments of confirmed bills in some months, with what each takes from each of its tags. Null
+ * while no bill is confirmed: nothing can be told apart yet.
  */
-export function getRecurringShares(state: FinanceState, today: string = todayIso()): ReadonlyMap<string, number> | null {
+export function getRecurringShares(
+  state: FinanceState,
+  months: Iterable<string>,
+  today: string = todayIso()
+): ReadonlyMap<string, number> | null {
   if (!state.recurrences.some((rec) => rec.type === 'EXPENSE')) return null;
-  const known = recurringOf.get(state.transactions);
-  if (known?.today === today && known.recurrences === state.recurrences && known.tags === state.tags) return known.shares;
+  const known = sharesByDay(state);
+  const partOf = (rec: RecurringTemplate) => getOrAdd(known.parts, `${today}|${rec.id}`, () => getUsualPart(state, rec, today));
+  return new Map(
+    [...new Set(months)].flatMap((month) => getOrAdd(known.months, `${today}|${month}`, () => readMonthShares(state, month, today, partOf)))
+  );
+}
+
+/** The user's part of a shared bill, by its last payments. Same answer as reading the whole history. */
+function getUsualPart(state: FinanceState, rec: RecurringTemplate, today: string): number {
   const now = today.slice(0, 7);
-  const first = state.transactions.reduce((min, tx) => (tx.date.slice(0, 7) < min ? tx.date.slice(0, 7) : min), now);
-  const months = [now];
-  while (months[0] > first) months.unshift(addMonths(months[0], -1));
+  const first = [...getTransactionsByMonth(state).keys()].reduce((min, month) => (month < min ? month : min), now);
+  const totals: number[] = [];
+  for (let month = now; month >= first && totals.length < EXPECTED_FROM; month = addMonths(month, -1)) {
+    const givenTo = new Map(getGiven(state, getPayments(state, [month], today, 'EXPENSE')).map((p) => [p.tx.id, p.to]));
+    totals.unshift(...findBills(state, rec, [month], today, givenTo).map((m) => m.total));
+  }
+  return getOwnAmount({ amount: getExpected(totals, rec.amount), share: rec.share });
+}
+
+function readMonthShares(state: FinanceState, month: string, today: string, partOf: (rec: RecurringTemplate) => number) {
+  if (month > today.slice(0, 7)) return [];
+  const payments = getPayments(state, [month], today, 'EXPENSE');
+  const given = getGiven(state, payments);
   const ids = new Set(
-    getRecurrenceViews(state, now, months.length, today)
-      .filter(({ rec }) => rec.type === 'EXPENSE')
-      .flatMap((view) => view.months.flatMap((m) => m.payment?.ids ?? []))
+    state.recurrences
+      .filter((rec) => rec.type === 'EXPENSE')
+      .flatMap((rec) => {
+        const [found] = findOccurrences(state, rec, [month], today);
+        if (found) return found.ids;
+        const part = rec.share && given.find((p) => isPartOf(p, partOf(rec)));
+        return part ? [part.tx.id] : [];
+      })
   );
   const tags = new Set(state.tags.map((tag) => tag.id));
-  const shares = new Map(
-    getPayments(state, months, today, 'EXPENSE')
-      .filter((p) => ids.has(p.tx.id))
-      .map((p) => [p.tx.id, p.own / Math.max(1, p.tagIds.filter((id) => tags.has(id)).length)])
-  );
-  recurringOf.set(state.transactions, { today, recurrences: state.recurrences, tags: state.tags, shares });
-  return shares;
+  return payments
+    .filter((p) => ids.has(p.tx.id))
+    .map((p): [string, number] => [p.tx.id, p.own / Math.max(1, p.tagIds.filter((id) => tags.has(id)).length)]);
 }
 
 export interface EssentialCost {
@@ -399,6 +509,7 @@ export function getEssentialCost(state: FinanceState, today: string = todayIso()
       ...(rec.endsOn ? { endsOn: rec.endsOn } : {}),
     };
   });
+  const matchers = views.map(({ rec }) => ({ rec, isMatch: createMatcher(rec) }));
   const installments = new Map<string, number>();
   const last = state.transactions.reduce((max, tx) => {
     const month = tx.installment ? (tx.invoiceMonth ?? tx.date.slice(0, 7)) : '';
@@ -406,7 +517,7 @@ export function getEssentialCost(state: FinanceState, today: string = todayIso()
   }, now);
   for (let month = addMonths(now, 1); month <= last; month = addMonths(month, 1)) {
     const total = getPayments(state, [month], `${month}-31`, 'EXPENSE')
-      .filter((p) => p.tx.installment && !views.some(({ rec }) => (!rec.endsOn || month <= rec.endsOn) && isMatch(rec, p)))
+      .filter((p) => p.tx.installment && !matchers.some(({ rec, isMatch }) => (!rec.endsOn || month <= rec.endsOn) && isMatch(p)))
       .reduce((sum, p) => sum + p.own, 0);
     if (total > 0) installments.set(month, round2(total));
   }

@@ -1,5 +1,7 @@
 import type { BenchmarkPoint, FinanceState } from '../src/domain/types.ts';
 import { accumulateBenchmarks, getMonthShortLabel, round2, shiftMonth } from '../src/domain/calculations.ts';
+import { getBusinessDays, todayIso } from '../src/domain/localDate.ts';
+import { fetchPublicJson } from './publicFetch.ts';
 
 interface BcbSgsRow {
   data: string; // DD/MM/YYYY
@@ -36,15 +38,11 @@ async function fetchYahooMonthlyCloses(symbol: string): Promise<Map<string, numb
     const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
       symbol
     )}?range=2y&interval=1mo`;
-    const res = await fetch(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0',
-        Accept: 'application/json',
-      },
-      signal: AbortSignal.timeout(6000),
-    });
-    if (!res.ok) return closesByMonth;
-    const data = (await res.json()) as YahooChartResponse;
+    const data = (await fetchPublicJson('yahoo', url, {
+      headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
+      timeoutMs: 6000,
+    })) as YahooChartResponse | null;
+    if (!data) return closesByMonth;
     const result = data.chart?.result?.[0];
     const timestamps = result?.timestamp ?? [];
     const closes = result?.indicators?.quote?.[0]?.close ?? [];
@@ -77,16 +75,8 @@ async function fetchCdiSeries(today: Date): Promise<Array<{ month: string; cdi: 
   const start = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 15, 1));
   const url = `https://api.bcb.gov.br/dados/serie/bcdata.sgs.4391/dados?formato=json&dataInicial=${formatBcbDate(start)}&dataFinal=${formatBcbDate(today)}`;
 
-  let rows: unknown = null;
-  try {
-    const res = await fetch(url, {
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (res.ok) rows = await res.json();
-  } catch {
-    // Same as an empty answer: reported below
-  }
+  // No answer is the same as an empty one: reported below
+  const rows = await fetchPublicJson('banco central', url, { headers: { Accept: 'application/json' }, timeoutMs: 8000 });
 
   const series = (Array.isArray(rows) ? (rows as BcbSgsRow[]) : [])
     .flatMap((row) => {
@@ -120,13 +110,21 @@ function getKnownReturns(
  */
 export async function syncOfficialBenchmarks(state: FinanceState): Promise<SyncBenchmarksResult> {
   const cdiSeries = await fetchCdiSeries(new Date());
+  // The Central Bank publishes the last day of a month on the next business day
+  const today = todayIso();
+  const lastClosed = shiftMonth(today, getBusinessDays(today.slice(0, 7))[0] < today ? -1 : -2);
 
-  const equityPositions = state.b3Positions.filter(
-    (p) => p.assetClass !== 'RENDA_FIXA' && p.assetClass !== 'CRIPTO' && p.quantity > 0 && /^[A-Z0-9]{4,6}$/i.test(p.ticker.trim())
-  );
+  // One line per share, even when it is held at two brokers
+  const quantities = new Map<string, number>();
+  for (const p of state.b3Positions) {
+    const ticker = p.ticker.trim().toUpperCase();
+    if (p.assetClass === 'RENDA_FIXA' || p.assetClass === 'CRIPTO' || p.foreign || p.quantity <= 0) continue;
+    if (/^[A-Z0-9]{4,6}$/.test(ticker)) quantities.set(ticker, (quantities.get(ticker) ?? 0) + p.quantity);
+  }
+  const equityPositions = [...quantities].map(([ticker, quantity]) => ({ ticker, quantity }));
   const [ibovCloses, ...tickerCloseMaps] = await Promise.all([
     fetchYahooMonthlyCloses('^BVSP'),
-    ...equityPositions.map((p) => fetchYahooMonthlyCloses(`${p.ticker.trim().toUpperCase()}.SA`)),
+    ...equityPositions.map((p) => fetchYahooMonthlyCloses(`${p.ticker}.SA`)),
   ]);
 
   const getIbovReturn = (month: string): number | null => {
@@ -156,6 +154,7 @@ export async function syncOfficialBenchmarks(state: FinanceState): Promise<SyncB
       month,
       label: getMonthShortLabel(month),
       cdiMonthly: cdi,
+      isComplete: month <= lastClosed,
       portfolioMonthly: getPortfolioReturn(month) ?? knownPortfolio.get(month) ?? null,
       ibovMonthly: getIbovReturn(month) ?? knownIbov.get(month) ?? null,
     }))

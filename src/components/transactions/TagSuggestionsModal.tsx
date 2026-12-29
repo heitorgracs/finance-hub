@@ -7,6 +7,7 @@ import { Checkbox } from '../ui/Checkbox';
 import { Button } from '../ui/DataTableControls';
 import { InlineSelect } from '../ui/InlineSelect';
 import { Modal } from '../ui/MotionPrimitives';
+import { useShortList } from '../ui/ShortList';
 
 type Row = TagSuggestion & { on: boolean };
 
@@ -33,6 +34,7 @@ export function TagSuggestionsModal({
     setRows((prev) => prev.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   const chosen = rows.filter((row) => row.on);
   const count = countSuggested(chosen);
+  const { shown, more } = useShortList(rows, 15, 'categorias');
 
   return (
     <Modal
@@ -62,13 +64,13 @@ export function TagSuggestionsModal({
       }
     >
       <ul data-testid="tag-suggestions" className="divide-y divide-[var(--border-subtle)]">
-        {rows.map((row, index) => {
+        {shown.map((row, index) => {
           const name = row.labels.join(', ');
           return (
             <li
               key={index}
               data-testid="tag-suggestion-row"
-              className={cn('flex items-center gap-3 py-3.5 transition-opacity', !row.on && 'opacity-50')}
+              className={cn('flex items-center gap-3 py-2 transition-opacity', !row.on && 'opacity-50')}
             >
               <Checkbox checked={row.on} onChange={() => change(index, { on: !row.on })} ariaLabel={`Incluir ${name}`} />
               <div className="min-w-0 flex-1">
@@ -77,7 +79,7 @@ export function TagSuggestionsModal({
                 </p>
                 <p className="text-[13px] text-[var(--text-secondary)]">
                   {row.transactionIds.length === 1 ? '1 gasto' : `${row.transactionIds.length} gastos`} ·{' '}
-                  {formatBRL(row.total, { masked: privacyMode })}
+                  {formatBRL(row.total, { decimals: 2, masked: privacyMode })}
                 </p>
               </div>
               <InlineSelect
@@ -103,6 +105,7 @@ export function TagSuggestionsModal({
           );
         })}
       </ul>
+      {more}
     </Modal>
   );
 }

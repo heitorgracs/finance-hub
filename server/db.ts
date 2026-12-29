@@ -2,11 +2,30 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { FinanceState } from '../src/domain/types.ts';
+import type { StateChanges } from '../src/utils/stateChanges.ts';
 import { createEmptyState } from '../src/data/defaults.ts';
 import { DEMO_RECURRENCE_IDS, DEMO_RULE_IDS } from '../src/data/demo.ts';
 import { createSeedState } from '../src/data/seedData.ts';
+import { updatePaths } from './updateFiles.ts';
 import { packVault, unpackVault, type VaultHeader } from './vaultFile.ts';
-import { HISTORY_SCHEMA, copyForHistory, recordHistory, type UpdateInfo, type WriteOrigin } from './history.ts';
+import { HISTORY_SCHEMA, hasRightCodes, recordHistory, type UpdateInfo, type WriteOrigin } from './history.ts';
+import { createBackup } from './backup.ts';
+import {
+  STATE_SCHEMA,
+  convertOldFormat,
+  shareState,
+  forgetState,
+  forgetUndone,
+  hasOldFormat,
+  keepState,
+  readRest,
+  readRevision,
+  readStateInfo,
+  readStateText,
+  readStored,
+  writeState,
+  type StoredState,
+} from './stateStore.ts';
 
 export type DataMode = 'MOCK' | 'REAL';
 
@@ -77,13 +96,22 @@ export function hasDatabaseFile(): boolean {
   return file !== ':memory:' && (fs.existsSync(file) || hasVaultFile());
 }
 
+/** Set only in development, to test with another database. Close the open one before. */
+let chosenPath: string | null = null;
+export const setDatabasePath = (file: string | null): void => {
+  chosenPath = file;
+};
+
+const getUsualPath = () => path.resolve(process.cwd(), 'data', 'finance-hub.db');
 export function getDbPath(): string {
+  if (chosenPath) return chosenPath;
   const custom = process.env.FINANCE_HUB_DB_PATH?.trim();
   if (custom) {
     return custom === ':memory:' ? ':memory:' : path.resolve(custom);
   }
-  return path.resolve(process.cwd(), 'data', 'finance-hub.db');
+  return getUsualPath();
 }
+export const isUsualDatabase = (): boolean => getDbPath() === getUsualPath();
 
 function initializeSchema(db: DatabaseSync): void {
   db.exec(`
@@ -152,13 +180,72 @@ function initializeSchema(db: DatabaseSync): void {
     END;
   `);
   db.exec(HISTORY_SCHEMA);
+  db.exec(STATE_SCHEMA);
+  if (!readStateInfo(db)) inTransaction(db, () => storeInitialState(db));
+}
 
-  const existing = db.prepare('SELECT id FROM app_state WHERE id = 1').get();
-  if (!existing) {
-    const { state, mode } = createInitialState();
-    db.prepare(
-      'INSERT INTO app_state (id, mode, state_json, updated_at) VALUES (1, ?, ?, ?)'
-    ).run(mode, JSON.stringify(state), new Date().toISOString());
+/** Joins the transaction already open, if there is one. */
+function inTransaction<T>(db: DatabaseSync, task: () => T): T {
+  if (db.isTransaction) return task();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = task();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+      forgetUndone(db);
+    } catch {
+      // ignore rollback error
+      forgetState(db);
+    }
+    throw err;
+  }
+}
+
+function storeInitialState(db: DatabaseSync): StoredState {
+  const { state, mode } = createInitialState();
+  const { stored } = writeState(db, null, state, { mode, now: new Date().toISOString() });
+  keepState(db, stored);
+  return stored;
+}
+
+/**
+ * True while an update of the app can still be undone. The version before does not read the new
+ * format, so nothing is converted until `server/start.ts` keeps this one.
+ */
+let isOnTrial = (): boolean => fs.existsSync(updatePaths(path.resolve(import.meta.dirname, '..')).journal);
+export const setTrialForTests = (check: () => boolean): void => {
+  isOnTrial = check;
+};
+
+/**
+ * Up to version 1.2 every transaction was inside one JSON, written whole at each edit. Whoever opens
+ * such a database gets a backup first; then either everything is converted and checked, or nothing.
+ */
+function updateFormat(): void {
+  const db = dbInstance!;
+  if (!hasOldFormat(db)) return;
+  if (isOnTrial()) {
+    closeDb();
+    throw Object.assign(new Error('O app está terminando de se atualizar. Tente de novo em alguns segundos.'), {
+      statusCode: 503,
+      body: { code: 'UPDATING' },
+    });
+  }
+  try {
+    if (hasDatabaseFile()) createBackup('antes-de-separar-os-lancamentos', { manual: true });
+    inTransaction(db, () => convertOldFormat(db));
+  } catch (err) {
+    closeDb();
+    throw err;
+  }
+  // Gives back the room of the old JSON. Without it the encrypted file would carry it in every write
+  try {
+    db.exec('VACUUM');
+  } catch {
+    // Only takes more room
   }
 }
 
@@ -194,12 +281,14 @@ export function getDb(): DatabaseSync {
   dbInstance = new DatabaseSync(isDraft ? ':memory:' : dbPath);
   initializedPath = dbPath;
   initializeSchema(dbInstance);
+  updateFormat();
   return dbInstance;
 }
 
 /** The database as bytes, without passing through the disk. */
 export function toImage(db: DatabaseSync): Buffer {
-  const image = Buffer.from(db.serialize());
+  const { buffer, byteOffset, byteLength } = db.serialize();
+  const image = Buffer.from(buffer, byteOffset, byteLength);
   // Says "no WAL file": a database in memory cannot be opened as one that has it
   image[18] = 1;
   image[19] = 1;
@@ -212,12 +301,12 @@ export function openImage(image: Uint8Array): DatabaseSync {
 }
 
 /** Either the old file or the new one is there, never half of one. */
-export function writeWhole(file: string, data: Uint8Array): void {
+export function writeWhole(file: string, data: Uint8Array | Uint8Array[]): void {
   const temporary = `${file}.novo`;
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const handle = fs.openSync(temporary, 'w', 0o600);
   try {
-    fs.writeFileSync(handle, data);
+    for (const part of Array.isArray(data) ? data : [data]) fs.writeFileSync(handle, part);
     fs.fsyncSync(handle);
   } finally {
     fs.closeSync(handle);
@@ -258,6 +347,8 @@ function writeVault(force = false): void {
 }
 
 function startVault(db: DatabaseSync, header: VaultHeader, key: Buffer): void {
+  // What SQLite needs to put aside, as in a VACUUM, must not go to the disk in the open
+  db.exec('PRAGMA temp_store = MEMORY');
   dbInstance = db;
   initializedPath = getDbPath();
   isDraft = false;
@@ -269,6 +360,7 @@ export function openVault(header: VaultHeader, key: Buffer): void {
   const db = openImage(unpackVault(readVaultFile(), key));
   startVault(db, header, key);
   initializeSchema(db);
+  updateFormat();
   keep();
 }
 
@@ -286,7 +378,7 @@ const summarize = (db: DatabaseSync): string => {
   const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map(
     ({ name }) => [name, (db.prepare(`SELECT COUNT(*) AS n FROM "${name}"`).get() as { n: number }).n]
   );
-  return JSON.stringify([db.prepare('PRAGMA integrity_check').get(), tables, db.prepare('SELECT * FROM app_state').get()]);
+  return JSON.stringify([db.prepare('PRAGMA integrity_check').get(), tables, db.prepare('SELECT * FROM app_state').get(), readStateText(db)]);
 };
 
 /** From here on only the encrypted file exists. The plain one goes away after the new one was read back. */
@@ -339,6 +431,7 @@ export function keep(): void {
 
 export function closeDb(): void {
   if (dbInstance) {
+    forgetState(dbInstance);
     dbInstance.close();
     dbInstance = null;
     initializedPath = null;
@@ -349,47 +442,50 @@ export function closeDb(): void {
 }
 
 /** Grows on every state write. A screen holding an older number is out of date. */
-export function getStateRevision(): number {
-  const row = getDb().prepare('SELECT revision FROM state_revision WHERE id = 1').get() as {
-    revision: number;
-  };
-  return row.revision;
-}
+export const getStateRevision = (): number => readRevision(getDb());
+
+const readOrCreate = (db: DatabaseSync): StoredState => readStored(db) ?? inTransaction(db, () => storeInitialState(db));
 
 export function loadStateWithMeta(): PersistedStateWithMeta {
+  const stored = readOrCreate(getDb());
+  return { state: shareState(stored), mode: stored.mode, updatedAt: stored.updatedAt };
+}
+
+/** These two do not read the transactions, which take long with many years of them. */
+export const getDataMode = (): DataMode => (readStateInfo(getDb()) ?? readOrCreate(getDb())).mode;
+export function loadPreferences(): FinanceState['preferences'] {
   const db = getDb();
-  const row = db
-    .prepare('SELECT mode, state_json, updated_at FROM app_state WHERE id = 1')
-    .get() as { mode: string; state_json: string; updated_at: string } | undefined;
+  return (readStateInfo(db) ? readRest(db) : readOrCreate(db).state).preferences;
+}
 
-  if (!row) {
-    const { state, mode } = createInitialState();
-    const now = new Date().toISOString();
-    db.prepare(
-      'INSERT OR REPLACE INTO app_state (id, mode, state_json, updated_at) VALUES (1, ?, ?, ?)'
-    ).run(mode, JSON.stringify(state), now);
-    return { state, mode, updatedAt: now };
-  }
+/** The state as JSON, to be sent as it is. */
+export function loadStateText(): string {
+  const db = getDb();
+  if (!readStateInfo(db)) readOrCreate(db);
+  return readStateText(db);
+}
 
-  const mode: DataMode = row.mode === 'REAL' ? 'REAL' : 'MOCK';
-  const state = JSON.parse(row.state_json) as FinanceState;
-  return { state, mode, updatedAt: row.updated_at };
+/** Reads the state before it is needed, so that the first edit is as quick as the others. */
+export function warmState(): void {
+  if (!dbInstance?.isOpen || dbInstance.isTransaction) return;
+  const stored = readStored(dbInstance);
+  if (stored) stored.hasRightCodes ??= hasRightCodes(dbInstance, stored.state.transactions);
 }
 
 export function saveState(state: FinanceState, mode?: DataMode): void {
   const db = getDb();
-  const currentMode = mode ?? loadStateWithMeta().mode;
-  const now = new Date().toISOString();
-  db.prepare(
-    'INSERT OR REPLACE INTO app_state (id, mode, state_json, updated_at) VALUES (1, ?, ?, ?)'
-  ).run(currentMode, JSON.stringify(state), now);
+  inTransaction(db, () => {
+    const now = new Date().toISOString();
+    const { stored } = writeState(db, readStored(db), state, { mode: mode ?? getDataMode(), now });
+    keepState(db, stored);
+  });
   keep();
 }
 
 /** Replaces everything with demo data. Refuses to run over real data. */
 export function resetToDemoState(): { state: FinanceState; mode: 'MOCK' } {
   const db = getDb();
-  if (loadStateWithMeta().mode === 'REAL' || process.env.FINANCE_HUB_DEMO !== '1') {
+  if (getDataMode() === 'REAL' || process.env.FINANCE_HUB_DEMO !== '1') {
     const err = new Error(
       'Os dados demo não podem substituir dados reais. Nada foi alterado.'
     ) as Error & { statusCode: number };
@@ -397,15 +493,11 @@ export function resetToDemoState(): { state: FinanceState; mode: 'MOCK' } {
     throw err;
   }
   const seed = createSeedState();
-  const now = new Date().toISOString();
   db.exec(
     `DELETE FROM pluggy_items; DELETE FROM b3_import_logs; DELETE FROM transaction_codes;
      DELETE FROM sync_updates; DELETE FROM transaction_events;`
   );
-  db.prepare(
-    'INSERT OR REPLACE INTO app_state (id, mode, state_json, updated_at) VALUES (1, ?, ?, ?)'
-  ).run('MOCK', JSON.stringify(seed), now);
-  keep();
+  saveState(seed, 'MOCK');
   return { state: seed, mode: 'MOCK' };
 }
 
@@ -429,6 +521,10 @@ export function clearMockDataForRealTransition(currentState: FinanceState): Fina
     debts: [],
     benchmarks: [],
     preferences: currentState.preferences,
+    // The cofrinhos of before are gone, and the goals stay without them
+    ...(currentState.path
+      ? { path: { ...currentState.path, goals: currentState.path.goals.map((goal) => ({ ...goal, cofrinhos: [] })) } }
+      : {}),
   };
 }
 
@@ -575,34 +671,28 @@ export function mutateStateAtomic<T>(
     /** Who is behind the change, for the history. An update from the bank says so in `update`. */
     origin?: WriteOrigin;
     update?: UpdateInfo;
-  }
+  },
+  /** Receives what the write changed, after it is stored. */
+  onSaved?: (changes: StateChanges) => void
 ): T {
   const db = getDb();
   let result: T;
+  let changes: StateChanges;
   db.exec('BEGIN IMMEDIATE');
   try {
-    const row = db
-      .prepare('SELECT mode, state_json FROM app_state WHERE id = 1')
-      .get() as { mode: string; state_json: string } | undefined;
-
-    const initial = row ? null : createInitialState();
-    const currentMode: DataMode = initial?.mode ?? (row?.mode === 'REAL' ? 'REAL' : 'MOCK');
-    const currentState = initial?.state ?? (JSON.parse(row!.state_json) as FinanceState);
-
-    const before = copyForHistory(currentState);
-    const outcome = mutator(currentState, currentMode);
-    const nextMode: DataMode = outcome.mode ?? currentMode;
+    const before = readStored(db) ?? storeInitialState(db);
+    const outcome = mutator(shareState(before), before.mode);
     const now = new Date().toISOString();
+    before.hasRightCodes ??= hasRightCodes(db, before.state.transactions);
     // Also writes the codes on the transactions, before they are stored and sent back
-    recordHistory(db, before, outcome.state, {
+    const splices = recordHistory(db, before.state, outcome.state, {
       origin: outcome.origin ?? (outcome.update ? 'SYNC' : 'USER'),
       update: outcome.update,
       now,
+      hasRightCodes: before.hasRightCodes,
     });
-
-    db.prepare(
-      'INSERT OR REPLACE INTO app_state (id, mode, state_json, updated_at) VALUES (1, ?, ?, ?)'
-    ).run(nextMode, JSON.stringify(outcome.state), now);
+    const written = writeState(db, before, outcome.state, { mode: outcome.mode ?? before.mode, now, splices });
+    changes = written.changes;
 
     if (outcome.audit) {
       const auditId = `aud-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -620,15 +710,19 @@ export function mutateStateAtomic<T>(
     }
 
     db.exec('COMMIT');
+    keepState(db, { ...written.stored, hasRightCodes: true });
     result = outcome.result;
   } catch (err) {
     try {
       db.exec('ROLLBACK');
+      forgetUndone(db);
     } catch {
       // ignore rollback error
+      forgetState(db);
     }
     throw err;
   }
   keep();
+  onSaved?.(changes);
   return result;
 }

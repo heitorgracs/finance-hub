@@ -38,7 +38,8 @@ export function getHomeHeadline(flow: MoneyFlow): string {
   const start = (text: string) => until + (until ? text[0].toLowerCase() + text.slice(1) : text);
   if (income < 1 && spent < 1) return start('Nada entrou nem saiu.');
   if (income < 1) return start('Só saiu dinheiro.');
-  if (spent > income) return start('Saiu mais do que entrou.');
+  // Not "saiu": part of it may be on the card, still in the accounts
+  if (spent > income) return start('Você gastou mais do que entrou.');
   const kept = Math.round(((income - spent) / income) * 100);
   if (kept === 0) return start('Tudo o que entrou virou gasto.');
   if (kept === 100) return start('Quase nada do que entrou foi gasto.');

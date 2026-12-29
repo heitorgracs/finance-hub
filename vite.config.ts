@@ -25,6 +25,9 @@ export default defineConfig({
     port: 5173,
     // Another port would be another address, and the one people know would open nothing
     strictPort: true,
+    // The server restricts the .env when it opens, which Vite would take for a new configuration and restart in the
+    // middle of the first load. No screen reads that file
+    watch: { ignored: ['**/.env'] },
     // No other site may show the app inside itself
     headers: { 'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' },
     // The dev server serves the project folder: the user's data is not part of the app

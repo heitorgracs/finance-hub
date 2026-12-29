@@ -16,7 +16,8 @@ import {
   getVault,
   hasDatabaseFile,
   hasVaultFile,
-  loadStateWithMeta,
+  isUsualDatabase,
+  loadPreferences,
   openVault,
   readVaultFile,
   saveSecrets,
@@ -32,14 +33,14 @@ import {
   type VaultHeader,
 } from './vaultFile.ts';
 
-/** OFF: the test suites. NONE: no password yet. */
+/** OFF: the test suites. NONE: no password, which is optional. */
 export type LockState = 'OFF' | 'NONE' | 'LOCKED' | 'OPEN';
 
 const DEFAULT_MINUTES = 15;
 const SECRET_NAMES = ['PLUGGY_CLIENT_ID', 'PLUGGY_CLIENT_SECRET', 'BINANCE_API_KEY', 'BINANCE_API_SECRET'];
 /** A database somewhere else, as in the tests, never touches the .env of the app. */
 const getEnvFile = () =>
-  process.env.FINANCE_HUB_DB_PATH?.trim() ? path.join(path.dirname(getDbPath()), '.env') : path.resolve(process.cwd(), '.env');
+  isUsualDatabase() ? path.resolve(process.cwd(), '.env') : path.join(path.dirname(getDbPath()), '.env');
 
 const isOff = () => process.env.FINANCE_HUB_DEMO === '1' || getDbPath() === ':memory:';
 
@@ -61,6 +62,7 @@ const httpError = (statusCode: number, message: string, code?: string) =>
 const sessions = new Set<string>();
 let lastUse = 0;
 let running = 0;
+export const isBusy = (): boolean => running > 0;
 
 const cookieName = () => `financehub_${process.env.PORT ?? '3001'}`;
 const fingerprint = (token: string) => createHash('sha256').update(token).digest('hex');
@@ -85,7 +87,7 @@ export function lockNow(): void {
   closeVault();
 }
 
-const getMinutes = (): number => loadStateWithMeta().state.preferences.autoLockMinutes ?? DEFAULT_MINUTES;
+const getMinutes = (): number => loadPreferences().autoLockMinutes ?? DEFAULT_MINUTES;
 
 /** Forgets the key after a while without use. Never in the middle of a request, such as a sync. */
 export function lockIfIdle(now = Date.now()): boolean {
@@ -107,10 +109,6 @@ export function requirePassword(req: Request, res: Response, next: NextFunction)
   if (state === 'LOCKED' || (state === 'OPEN' && !hasSession(req))) {
     if (isPublic) return next();
     return next(httpError(401, 'O app está bloqueado. Digite a sua senha.', 'LOCKED'));
-  }
-  const isWrite = !['GET', 'HEAD'].includes(req.method) && !req.path.startsWith('/app/');
-  if (state === 'NONE' && isWrite && !hasDatabaseFile()) {
-    return next(httpError(428, 'Crie a senha do app antes de salvar os primeiros dados.', 'PASSWORD_NEEDED'));
   }
   running += 1;
   res.on('close', () => {

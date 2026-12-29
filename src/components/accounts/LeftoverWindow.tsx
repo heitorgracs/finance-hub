@@ -93,7 +93,7 @@ export function LeftoverWindow({ open, onClose, places, period, isCurrent }: Lef
                       includeHidden: true,
                     });
                   }}
-                  className="group -mx-2 flex w-[calc(100%+16px)] items-center gap-3 rounded-[8px] px-2 py-3 text-left transition-colors hover:bg-[var(--bg-elevated)]"
+                  className="group -mx-2 flex w-[calc(100%+16px)] items-center gap-3 rounded-[8px] px-2 py-[7px] text-left transition-colors hover:bg-[var(--bg-elevated)]"
                 >
                   <InstitutionBadge name={account.institutionName} accountName={account.name} accountType={account.type} size="sm" />
                   <span className="min-w-0 flex-1">
@@ -127,7 +127,7 @@ export function LeftoverWindow({ open, onClose, places, period, isCurrent }: Lef
           })}
         </ul>
         {others.length > 0 && (
-          <div data-ref="GER-14.b" className="border-b border-[var(--border-subtle)] py-3 pr-7">
+          <div data-ref="GER-14.b" className="border-b border-[var(--border-subtle)] py-[7px] pr-7">
             <p className="mb-1.5 text-xs text-[var(--text-secondary)]">
               Mudaram o saldo, mas não são entrada nem gasto do período
             </p>

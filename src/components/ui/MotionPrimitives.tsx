@@ -8,6 +8,7 @@ import {
   useTransform,
 } from 'motion/react';
 import { Info, X } from 'lucide-react';
+import { useWindowFocus } from '../../hooks/useWindowFocus';
 import {
   cn,
   formatBRL,
@@ -420,24 +421,16 @@ export function Modal({
   const titleId = useId();
   const prefersReduced = useReducedMotion();
 
+  const panel = useWindowFocus(open, onClose);
+
   useEffect(() => {
     if (!open) return;
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    };
-
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    window.addEventListener('keydown', handleKeyDown);
-
     return () => {
       document.body.style.overflow = previousOverflow;
-      window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (typeof document === 'undefined') return null;
 
@@ -465,8 +458,10 @@ export function Modal({
             exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.98, y: 6 }}
             transition={{ duration: prefersReduced ? 0 : 0.2, ease: EASE_OUT_EXPO }}
             data-ref={code}
+            ref={panel}
+            tabIndex={-1}
             className={cn(
-              'relative z-10 flex max-h-[88vh] w-full flex-col overflow-hidden rounded-[16px] border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-elevated)]',
+              'relative z-10 !outline-none flex max-h-[88vh] w-full flex-col overflow-hidden rounded-[16px] border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-elevated)]',
               maxWidth,
               className
             )}
@@ -501,121 +496,6 @@ export function Modal({
               </div>
             )}
           </motion.div>
-        </div>
-      )}
-    </AnimatePresence>,
-    document.body
-  );
-}
-
-/* ============================================================================
- * Drawer (Right-Side Slide-Over + AnimatePresence)
- * ========================================================================== */
-
-export interface DrawerProps {
-  open: boolean;
-  onClose: () => void;
-  title: string;
-  subtitle?: string;
-  width?: string;
-  children: React.ReactNode;
-  footer?: React.ReactNode;
-  className?: string;
-}
-
-export function Drawer({
-  open,
-  onClose,
-  title,
-  subtitle,
-  width = 'max-w-md',
-  children,
-  footer,
-  className,
-}: DrawerProps) {
-  const titleId = useId();
-  const prefersReduced = useReducedMotion();
-
-  useEffect(() => {
-    if (!open) return;
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    };
-
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    window.addEventListener('keydown', handleKeyDown);
-
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [open, onClose]);
-
-  if (typeof document === 'undefined') return null;
-
-  return createPortal(
-    <AnimatePresence>
-      {open && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={titleId}
-        >
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: prefersReduced ? 0 : 0.18 }}
-            onClick={onClose}
-            className="fixed inset-0 bg-[var(--bg-overlay)] backdrop-blur-[2px]"
-          />
-
-          <motion.aside
-            initial={prefersReduced ? { opacity: 1 } : { x: '100%' }}
-            animate={{ x: 0 }}
-            exit={prefersReduced ? { opacity: 0 } : { x: '100%' }}
-            transition={prefersReduced ? { duration: 0 } : SPRING_SMOOTH}
-            className={cn(
-              'relative z-10 flex h-full w-full flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-elevated)]',
-              width,
-              className
-            )}
-          >
-            <div className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] px-5 py-4">
-              <div className="min-w-0">
-                <h2
-                  id={titleId}
-                  className="text-base font-semibold tracking-tight text-[var(--text-primary)]"
-                >
-                  {title}
-                </h2>
-                {subtitle && (
-                  <p className="mt-0.5 text-xs text-[var(--text-secondary)]">{subtitle}</p>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Fechar painel"
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
-
-            {footer && (
-              <div className="flex items-center justify-end gap-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-5 py-3.5">
-                {footer}
-              </div>
-            )}
-          </motion.aside>
         </div>
       )}
     </AnimatePresence>,
@@ -715,18 +595,21 @@ export function InfoTooltip({
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        // Only the balloon: the window behind it stays open
+        event.preventDefault();
+        event.stopPropagation();
         setPinned(false);
         setOpen(false);
       }
     };
 
     document.addEventListener('mousedown', handlePointerDown);
-    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
     window.addEventListener('resize', updatePos);
     window.addEventListener('scroll', updatePos, true);
     return () => {
       document.removeEventListener('mousedown', handlePointerDown);
-      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('resize', updatePos);
       window.removeEventListener('scroll', updatePos, true);
     };

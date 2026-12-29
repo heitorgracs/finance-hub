@@ -4,15 +4,17 @@ import type {
   BudgetBucket,
   CofrinhoSnapshot,
   FinanceState,
+  PathPlan,
   MerchantMemoryEntry,
   Tag,
   Transaction,
 } from '../domain/types';
 import { mergeState } from '../utils/mergeState';
+import { applyStateChanges, getStateChanges, isEmptyChange, type StateChanges } from '../utils/stateChanges';
 import { createEmptyState } from './defaults';
 import { hasDemoAccounts, IS_DEMO } from './demo';
 import { DemoDataProvider } from './demoProvider';
-import { readCachedAt, readCachedState, writeCachedState } from './localCache';
+import { canKeepCopy, clearCachedState, confirmCopy, readCopy, saveCopy, type CachedCopy } from './localCache';
 
 export type DataMode = 'MOCK' | 'REAL';
 
@@ -109,6 +111,8 @@ export interface ServerStateEvent {
   resolve(local: FinanceState, localIsSaved: boolean): FinanceState;
   /** A save was refused because another tab changed the data first. */
   conflict: boolean;
+  /** Why the server refused what is being undone on screen, when it was not another tab. */
+  reason?: string;
 }
 
 /** What the browser can show while the server is off. */
@@ -128,7 +132,8 @@ export interface FinanceDataProvider {
 
   // Optional async backend integration methods
   hydrate?(): Promise<HydrateResult | null>;
-  getOfflineCopy?(): OfflineCopy;
+  /** The last data this browser saw; null when there is none. */
+  getOfflineCopy?(): Promise<CachedCopy | null>;
   getBackendStatus?(): Promise<BackendStatus>;
   resetToSeedAsync?(): Promise<{ state: FinanceState; mode: DataMode }>;
   createPluggyConnectToken?(itemId?: string): Promise<string>;
@@ -137,7 +142,10 @@ export interface FinanceDataProvider {
   importB3Xlsx?(file: File): Promise<B3ImportResult>;
   syncBenchmarks?(): Promise<BenchmarksSyncResult>;
   reclassifyNoise?(): Promise<ReclassifyNoiseResult>;
-  setSaveErrorHandler?(handler: ((error: Error) => void) | null): void;
+  /** Called with the first failure of a change, and with null when it is finally saved. */
+  setSaveErrorHandler?(handler: ((error: Error | null) => void) | null): void;
+  /** Puts back on screen what the database has, after a change it will never accept. */
+  undoRefused?(error: Error): Promise<void>;
   setServerStateHandler?(handler: ((event: ServerStateEvent) => void) | null): void;
   patchTransaction?(
     id: string,
@@ -162,6 +170,7 @@ export interface FinanceDataProvider {
   deleteBucketApi?(id: string): Promise<{ state: FinanceState }>;
   /** Everything confirmed in the first setup, in one write. */
   applySetupApi?(choices: SetupChoices): Promise<{ state: FinanceState }>;
+  savePathApi?(path: PathPlan): Promise<{ state: FinanceState }>;
   updateCofrinhoApi?(
     id: string,
     patch: Partial<Omit<CofrinhoSnapshot, 'id'>>
@@ -191,6 +200,21 @@ async function extractErrorMessage(res: Response, fallback: string): Promise<str
   }
   return `${fallback} (HTTP ${res.status})`;
 }
+
+/** The server answered and said no. */
+class AnswerError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+  }
+}
+const toError = async (res: Response, fallback: string) =>
+  new AnswerError(await extractErrorMessage(res, fallback), res.status);
+/** Sending it again would give the same answer. Without the password, or too soon, it would not. */
+export const isRefused = (error: unknown): error is AnswerError =>
+  error instanceof AnswerError && error.status >= 400 && error.status < 500 && ![401, 408, 429].includes(error.status);
 
 async function fetchWithTimeout(
   input: RequestInfo | URL,
@@ -229,12 +253,32 @@ interface StateResponse {
 interface WriteResponse {
   state?: FinanceState;
   nextState?: FinanceState;
-  /** Every row the server changed, including the other half of a transfer. */
-  transactions?: Transaction[];
+  /** What each write of this request changed, instead of the whole state. */
+  changes?: StateChanges[];
 }
+
+/** The server is on this computer, but it may be busy, or have many years of data to send. */
+const HEALTH_TIMEOUT_MS = 8_000;
+const STATE_TIMEOUT_MS = 60_000;
+/** The copy for when the server is off waits for a pause in the changes. */
+const COPY_DELAY_MS = 5_000;
+/** Waits between the attempts to save again; the last one repeats. */
+const RETRY_MS = [2_000, 5_000, 15_000, 30_000];
 
 const REVISION_HEADER = 'X-State-Revision';
 const PREVIOUS_REVISION_HEADER = 'X-State-Previous-Revision';
+/** The database has a password, maybe created in another tab. */
+const ENCRYPTED_HEADER = 'X-Data-Encrypted';
+
+/** Asks the server to answer only with what changed. */
+const askChanges = (init: RequestInit): RequestInit => ({
+  ...init,
+  headers: { ...(init.headers as Record<string, string> | undefined), 'X-State-Reply': 'changes' },
+});
+
+/** Null when the changes do not fit the state: it has to be read again. */
+const applyAll = (state: FinanceState, changes: StateChanges[]): FinanceState | null =>
+  changes.reduce<FinanceState | null>((acc, change) => acc && applyStateChanges(acc, change), state);
 
 function readRevision(res: Response, payload: StateResponse): string | null {
   return res.headers.get(REVISION_HEADER) ?? (payload.revision?.toString() || null);
@@ -247,7 +291,7 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingState: FinanceState | null = null;
   private unloadListenerBound = false;
-  private onSaveError: ((error: Error) => void) | null = null;
+  private onSaveError: ((error: Error | null) => void) | null = null;
   private onServerState: ((event: ServerStateEvent) => void) | null = null;
 
   /** Last state known to be in the database, and its revision (null if the API has none). */
@@ -258,12 +302,15 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
   private queueLength = 0;
   /** A save failed, so the screen holds changes the database does not have. */
   private hasUnsavedChanges = false;
+  /** Failures in a row of the change that is waiting. */
+  private failures = 0;
+  private copyTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
     this.bindUnloadFlush();
   }
 
-  setSaveErrorHandler(handler: ((error: Error) => void) | null): void {
+  setSaveErrorHandler(handler: ((error: Error | null) => void) | null): void {
     this.onSaveError = handler;
   }
 
@@ -296,14 +343,19 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
     };
 
     const checkIfVisible = () => {
-      if (document.visibilityState === 'visible') this.checkForServerChanges();
+      if (document.visibilityState !== 'visible') return;
+      if (this.failures > 0) void this.flushPendingSave();
+      else this.checkForServerChanges();
     };
 
     window.addEventListener('beforeunload', flushOnExit);
     window.addEventListener('pagehide', flushOnExit);
     window.addEventListener('focus', checkIfVisible);
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') void this.flushPendingSave();
+      if (document.visibilityState === 'hidden') {
+        void this.flushPendingSave();
+        if (this.copyTimer) void this.updateCopy();
+      }
       else checkIfVisible();
     });
   }
@@ -317,11 +369,41 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
     return this.enqueue(() => this.sendPendingState());
   }
 
-  /** PUTs the whole state with the revision it is based on. Never throws. */
+  private scheduleCopy(): void {
+    if (this.demo) return;
+    if (this.copyTimer) clearTimeout(this.copyTimer);
+    this.copyTimer = setTimeout(() => void this.updateCopy(), COPY_DELAY_MS);
+  }
+
+  /** Keeps what the database has, for when the server is off. It never passes through the screen. */
+  private async updateCopy(): Promise<void> {
+    if (this.copyTimer) clearTimeout(this.copyTimer);
+    this.copyTimer = null;
+    if (!canKeepCopy() || this.revision === null) return;
+    try {
+      if (await confirmCopy(this.revision)) return;
+      const res = await fetchWithTimeout('/api/state', { method: 'GET' }, STATE_TIMEOUT_MS);
+      if (res.headers.has(ENCRYPTED_HEADER)) return clearCachedState();
+      const revision = res.headers.get(REVISION_HEADER);
+      if (res.ok && revision !== null) await saveCopy(await res.blob(), revision);
+    } catch {
+      // The copy there is has its own date
+    }
+  }
+
+  /** PUTs what changed over the revision the screen has. Never throws. */
   private async sendPendingState(): Promise<void> {
     const snapshot = this.pendingState;
     this.pendingState = null;
     if (!snapshot) return;
+
+    // Without a revision there is nothing to say the changes are about
+    const base = this.revision === null ? null : this.serverState;
+    const changes = base && getStateChanges(base, snapshot);
+    if (changes && isEmptyChange(changes)) {
+      this.markSaved();
+      return;
+    }
 
     try {
       // NOTE: Never pass keepalive: true here — Chromium rejects keepalive bodies > 64 KB.
@@ -329,31 +411,60 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
+          'X-State-Reply': 'changes',
           ...(this.revision !== null ? { [REVISION_HEADER]: this.revision } : {}),
         },
-        body: JSON.stringify(snapshot),
+        body: JSON.stringify(changes ? { changes } : snapshot),
       });
       if (await this.isStaleConflict(res)) {
         await this.reloadServerState({ conflict: true });
         return;
       }
-      if (!res.ok) {
-        throw new Error(await extractErrorMessage(res, 'Falha ao persistir estado'));
-      }
-      this.hasUnsavedChanges = false;
-      const { codesChanged } = (await res.json().catch(() => ({}))) as { codesChanged?: boolean };
+      if (!res.ok) throw await toError(res, 'Falha ao persistir estado');
+      this.markSaved();
+      const data = (await res.json().catch(() => ({}))) as WriteResponse & { codesChanged?: boolean };
+      const isCurrent = this.trackRevision(res);
       // What was created here got its code there: read it back
-      if (this.trackRevision(res) && !codesChanged) {
-        this.serverState = snapshot;
-      } else {
+      const stored = data.codesChanged ? base && data.changes && applyAll(base, data.changes) : snapshot;
+      if (!isCurrent || !stored) {
         await this.reloadServerState();
+      } else if (data.codesChanged) {
+        this.adoptServerState(stored);
+      } else {
+        this.serverState = stored;
+        this.scheduleCopy();
       }
     } catch (err) {
-      this.hasUnsavedChanges = true;
       const error = err instanceof Error ? err : new Error('Erro de rede ao persistir estado');
       console.warn('[FinanceHub] Falha ao persistir estado:', error.message);
-      this.onSaveError?.(error);
+      this.hasUnsavedChanges = true;
+      // What is on screen since then already includes this change
+      this.pendingState ??= snapshot;
+      if (isRefused(error)) {
+        await this.reloadServerState({ conflict: true, reason: error.message }).catch(() => this.retryLater(error));
+        return;
+      }
+      this.retryLater(error);
     }
+  }
+
+  /** The change stays waiting until the database has it. */
+  private retryLater(error: Error): void {
+    const wait = RETRY_MS[Math.min(this.failures, RETRY_MS.length - 1)];
+    this.failures += 1;
+    if (this.failures === 1) this.onSaveError?.(error);
+    // A newer change has its own timer
+    this.saveTimer ??= setTimeout(() => void this.flushPendingSave(), wait);
+  }
+
+  private markSaved(): void {
+    this.hasUnsavedChanges = false;
+    if (this.failures > 0) this.onSaveError?.(null);
+    this.failures = 0;
+  }
+
+  async undoRefused(error: Error): Promise<void> {
+    await this.enqueue(() => this.reloadServerState({ conflict: true, reason: error.message }));
   }
 
   private async isStaleConflict(res: Response): Promise<boolean> {
@@ -379,7 +490,7 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
     return true;
   }
 
-  private adoptServerState(server: FinanceState, conflict = false): void {
+  private adoptServerState(server: FinanceState, conflict = false, reason?: string): void {
     const base = this.serverState;
     this.serverState = server;
     if (conflict) {
@@ -387,16 +498,18 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
       this.saveTimer = null;
       this.pendingState = null;
       this.hasUnsavedChanges = false;
+      this.failures = 0;
     } else if (base && this.pendingState) {
       this.pendingState = mergeState(base, this.pendingState, server);
     }
     // Other writes still waiting (the current one counts as 1) are on screen but not in `server`
     const keepLocal =
       !conflict && (this.pendingState !== null || this.queueLength > 1 || this.hasUnsavedChanges);
-    writeCachedState(this.pendingState ?? server);
+    this.scheduleCopy();
     this.onServerState?.({
       server,
       conflict,
+      reason,
       resolve: (local, localIsSaved) => {
         if (conflict || !base) return server;
         return mergeState(keepLocal || !localIsSaved ? base : local, local, server);
@@ -404,8 +517,8 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
     });
   }
 
-  private async reloadServerState(options: { conflict?: boolean } = {}): Promise<FinanceState> {
-    const res = await fetchWithTimeout('/api/state', { method: 'GET' }, 10_000);
+  private async reloadServerState(options: { conflict?: boolean; reason?: string } = {}): Promise<FinanceState> {
+    const res = await fetchWithTimeout('/api/state', { method: 'GET' }, STATE_TIMEOUT_MS);
     if (!res.ok) {
       throw new Error(await extractErrorMessage(res, 'Falha ao recarregar os dados'));
     }
@@ -414,7 +527,7 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
       throw new Error('Resposta inválida do servidor ao recarregar os dados.');
     }
     this.revision = readRevision(res, payload);
-    this.adoptServerState(payload.state, options.conflict);
+    this.adoptServerState(payload.state, options.conflict, options.reason);
     return payload.state;
   }
 
@@ -422,7 +535,7 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
   private checkForServerChanges(): void {
     if (!this.backendOnline || this.queueLength > 0 || this.pendingState) return;
     void this.enqueue(async () => {
-      const res = await fetchWithTimeout('/api/state', { method: 'HEAD' }, 5000);
+      const res = await fetchWithTimeout('/api/state', { method: 'HEAD' }, HEALTH_TIMEOUT_MS);
       const current = res.ok ? res.headers.get(REVISION_HEADER) : null;
       if (current !== null && current !== this.revision) await this.reloadServerState();
     }).catch((err: unknown) => {
@@ -438,23 +551,13 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
     res: Response,
     errorMessage: string
   ): Promise<{ data: T; state: FinanceState }> {
-    if (!res.ok) throw new Error(await extractErrorMessage(res, errorMessage));
+    if (!res.ok) throw await toError(res, errorMessage);
     const data = (await res.json()) as T;
 
-    let state = data.state ?? data.nextState ?? null;
-    if (!state && this.serverState && data.transactions) {
-      const changed = new Map(data.transactions.map((tx) => [tx.id, tx]));
-      const known = new Set(this.serverState.transactions.map((tx) => tx.id));
-      state = {
-        ...this.serverState,
-        transactions: [
-          ...data.transactions.filter((tx) => !known.has(tx.id)),
-          ...this.serverState.transactions.map((tx) => changed.get(tx.id) ?? tx),
-        ],
-      };
-    }
-
-    if (this.trackRevision(res) && state) {
+    const base = this.serverState;
+    const isCurrent = this.trackRevision(res);
+    const state = data.state ?? data.nextState ?? (base && data.changes ? applyAll(base, data.changes) : null);
+    if (isCurrent && state) {
       this.adoptServerState(state);
       return { data, state };
     }
@@ -470,7 +573,7 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
     void this.flushPendingSave();
     return this.enqueue(async () => {
       const { data, state } = await this.settleWrite<T & WriteResponse>(
-        await fetch(url, init),
+        await fetch(url, askChanges(init)),
         errorMessage
       );
       return { ...data, state };
@@ -488,28 +591,32 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
   ): Promise<{ data: T; state: FinanceState }> {
     await this.flushPendingSave();
     await this.queue;
-    const res = await fetch(url, init);
+    const res = await fetch(url, askChanges(init));
     return this.enqueue(() => this.settleWrite<T>(res, errorMessage));
   }
 
   load(): FinanceState {
     if (this.demo) return this.demo.load();
-    const cached = readCachedState();
-    return cached && !hasDemoAccounts(cached) ? cached : createEmptyState();
+    // The copy is only for when the server does not answer: see `getOfflineCopy`
+    return createEmptyState();
   }
 
-  getOfflineCopy(): OfflineCopy {
-    const cached = this.demo ? null : readCachedState();
-    return { exists: cached !== null && !hasDemoAccounts(cached), savedAt: readCachedAt() };
+  async getOfflineCopy(): Promise<CachedCopy | null> {
+    const copy = this.demo ? null : await readCopy();
+    return copy && !hasDemoAccounts(copy.state) ? copy : null;
   }
 
   async hydrate(): Promise<HydrateResult | null> {
     if (typeof window === 'undefined' || typeof fetch === 'undefined') {
       return null;
     }
+    // After the writes already on their way, so that none is missing from what is read
+    return this.enqueue(() => this.readDatabase());
+  }
 
+  private async readDatabase(): Promise<HydrateResult | null> {
     try {
-      const healthRes = await fetchWithTimeout('/api/health', { method: 'GET' }, 1800);
+      const healthRes = await fetchWithTimeout('/api/health', { method: 'GET' }, HEALTH_TIMEOUT_MS);
       if (!healthRes.ok) {
         this.backendOnline = false;
         return null;
@@ -521,7 +628,7 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
         return null;
       }
 
-      const stateRes = await fetchWithTimeout('/api/state', { method: 'GET' }, 5000);
+      const stateRes = await fetchWithTimeout('/api/state', { method: 'GET' }, STATE_TIMEOUT_MS);
       if (!stateRes.ok) {
         this.backendOnline = false;
         return null;
@@ -533,14 +640,21 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
         return null;
       }
 
+      if (stateRes.headers.has(ENCRYPTED_HEADER)) clearCachedState();
+      const base = this.serverState;
+      const waiting = this.pendingState;
       this.backendOnline = true;
       this.serverState = payload.state;
       this.revision = readRevision(stateRes, payload);
       this.hasUnsavedChanges = false;
-      writeCachedState(payload.state);
+      this.scheduleCopy();
+      // The server went away before the last change was saved
+      const state = base && waiting ? mergeState(base, waiting, payload.state) : payload.state;
+      this.pendingState = null;
+      if (state !== payload.state) this.save(state);
 
       return {
-        state: payload.state,
+        state,
         status: {
           online: true,
           mode: payload.mode ?? health.mode ?? 'MOCK',
@@ -565,12 +679,10 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
     }
 
     try {
-      const res = await fetchWithTimeout('/api/state', { method: 'GET' }, 3000);
-      if (!res.ok) {
-        this.backendOnline = false;
-        return OFFLINE_BACKEND_STATUS;
-      }
-      const payload = (await res.json()) as StateResponse;
+      const res = await fetchWithTimeout('/api/status', { method: 'GET' }, HEALTH_TIMEOUT_MS);
+      // One answer missing is no reason to stop saving: `hydrate` is what decides that
+      if (!res.ok) return OFFLINE_BACKEND_STATUS;
+      const payload = (await res.json()) as Omit<StateResponse, 'state'>;
       // Saving stays off until hydrate() has loaded the real data: a page that opened
       // offline would otherwise write its placeholder state over the database.
       return {
@@ -585,20 +697,19 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
           cloudFolder: payload.cloudFolder,
       };
     } catch {
-      this.backendOnline = false;
       return OFFLINE_BACKEND_STATUS;
     }
   }
 
   save(state: FinanceState): void {
-    // Offline, the copy stays as the database was: what is changed here is not saved.
-    if (this.backendOnline || this.demo) writeCachedState(state);
+    this.demo?.save(state);
 
     if (!this.backendOnline || typeof window === 'undefined' || typeof fetch === 'undefined') {
       return;
     }
 
     this.pendingState = state;
+    this.failures = 0;
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
     }
@@ -664,6 +775,7 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
     this.saveTimer = null;
     this.pendingState = null;
     this.hasUnsavedChanges = false;
+    this.failures = 0;
 
     const data = await this.write<{ state: FinanceState; mode?: DataMode }>(
       '/api/state/reset-demo',
@@ -871,6 +983,14 @@ export class ApiFinanceDataProvider implements FinanceDataProvider {
       '/api/setup',
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(choices) },
       'Falha ao gravar as escolhas'
+    );
+  }
+
+  async savePathApi(path: PathPlan): Promise<{ state: FinanceState }> {
+    return this.write<{ state?: FinanceState }>(
+      '/api/path',
+      { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(path) },
+      'Falha ao gravar os destinos'
     );
   }
 

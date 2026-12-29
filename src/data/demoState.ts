@@ -7,7 +7,7 @@ const pad = (n: number) => String(n).padStart(2, '0');
 const monthIndex = (month: string) => Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7));
 
 /** Moves every date in the data by whole months; day 31 becomes the last day of a shorter month. */
-function moveDates<T>(data: T, months: number): T {
+export function moveDates<T>(data: T, months: number): T {
   if (months === 0) return data;
   const text = JSON.stringify(data).replace(/"(20\d\d-\d\d)(?:-(\d\d))?(T[^"]*)?"/g, (_all, month: string, day?: string, time = '') => {
     const next = shiftMonth(month, months);
@@ -102,6 +102,17 @@ export function createDemoState(today: string): FinanceState {
     })),
     cofrinhos,
     transactions: [...purchases, ...moves, ...cardPayments],
+    path: {
+      goals: [
+        { id: 'demo-goal-reserve', kind: 'SAVE', name: 'emergências', price: 60000, cofrinhos: [{ id: 'demo-emergencia' }], pace: 'FREE' },
+        {
+          id: 'demo-goal-trip', kind: 'BUY', name: 'uma viagem', price: 14000, cofrinhos: [{ id: 'demo-viagem' }], pace: 'FREE',
+          purchase: { type: 'TRIP', once: 0, after: 0, tradeIn: 0, payment: 'CASH', down: 0, installments: 1, rate: 0 },
+        },
+      ],
+      order: 'TOGETHER',
+      agreements: [],
+    },
     preferences: { ...seed.preferences, userName: 'Exemplo' },
   };
   const moved = moveDates(state, monthIndex(today) - monthIndex(DEMO_MONTH));

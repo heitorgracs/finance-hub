@@ -2,18 +2,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  getDataMode,
   getDb,
   getDbPath,
   getVault,
   hasDatabaseFile,
   hasVaultFile,
-  loadStateWithMeta,
   mutateStateAtomic,
   openImage,
   readVaultFile,
   toImage,
   writeWhole,
 } from './db.ts';
+import { convertOldFormat, forgetState } from './stateStore.ts';
 import { isVault, packVault, readVaultHeader, unpackVault, withHeader, type VaultHeader } from './vaultFile.ts';
 
 /** Only files created automatically are ever pruned; manual backups are kept forever. */
@@ -21,8 +22,8 @@ const AUTO_PREFIX = 'finance-hub-auto-';
 const KEEP_NEWEST = 30;
 const KEEP_DAILY = 30;
 const DATA_TABLES = ['app_state', 'pluggy_items', 'b3_import_logs', 'audit_log'] as const;
-/** Missing in backups made before there was a history. */
-const HISTORY_TABLES = ['sync_updates', 'transaction_events'] as const;
+/** Missing in backups made before each of them existed. */
+const LATER_TABLES = ['state_transactions', 'sync_updates', 'transaction_events'] as const;
 
 export function getBackupDir(): string {
   const custom = process.env.FINANCE_HUB_BACKUP_DIR?.trim();
@@ -44,6 +45,23 @@ function openBackup(file: string): DatabaseSync {
   return openImage(unpackVault(data, vault.key));
 }
 
+const hasTable = (db: DatabaseSync, name: string): boolean =>
+  db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+
+/** Up to version 1.2 the transactions were inside the state; now each one is a row. */
+function hasState(copy: DatabaseSync): boolean {
+  if (!hasTable(copy, 'app_state')) return false;
+  const row = copy
+    .prepare(
+      `SELECT json_type(state_json, '$.accounts') AS accounts, json_type(state_json, '$.transactions') AS inside
+       FROM app_state WHERE id = 1`
+    )
+    .get() as { accounts: string | null; inside: string | null } | undefined;
+  if (row?.inside) return row.inside === 'array';
+  if (row?.accounts !== 'array' || !hasTable(copy, 'state_transactions')) return false;
+  return copy.prepare('SELECT 1 FROM state_transactions WHERE NOT json_valid(tx_json) LIMIT 1').get() === undefined;
+}
+
 function assertHealthyBackup(file: string): void {
   const copy = openBackup(file);
   try {
@@ -51,13 +69,7 @@ function assertHealthyBackup(file: string): void {
     if (check.integrity_check !== 'ok') {
       throw new Error(`Backup corrompido: ${path.basename(file)}`);
     }
-    const row = copy.prepare('SELECT state_json FROM app_state WHERE id = 1').get() as
-      | { state_json: string }
-      | undefined;
-    const state = row ? (JSON.parse(row.state_json) as { transactions?: unknown }) : null;
-    if (!state || !Array.isArray(state.transactions)) {
-      throw new Error(`Backup sem dados do app: ${path.basename(file)}`);
-    }
+    if (!hasState(copy)) throw new Error(`Backup sem dados do app: ${path.basename(file)}`);
   } finally {
     copy.close();
   }
@@ -114,7 +126,7 @@ export function createBackup(reason: string, options?: { manual?: boolean }): st
 
 /** Backs up real data before a risky write. Skipped in the demo and while there is no database. */
 export function backupRealData(reason: string): string | null {
-  if (!hasDatabaseFile() || loadStateWithMeta().mode !== 'REAL') return null;
+  if (!hasDatabaseFile() || getDataMode() !== 'REAL') return null;
   return createBackup(reason);
 }
 
@@ -144,17 +156,13 @@ export function restoreBackup(file: string): { previous: string } {
         db.exec(`DELETE FROM ${table}`);
         copyRows(table);
       }
-      const inBackup = new Set(
-        (from.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map(
-          (row) => row.name
-        )
-      );
-      for (const table of HISTORY_TABLES) {
+      for (const table of LATER_TABLES) {
         db.exec(`DELETE FROM ${table}`);
-        if (inBackup.has(table)) copyRows(table);
+        if (hasTable(from, table)) copyRows(table);
       }
+      convertOldFormat(db);
       // Codes given after the backup stay taken, so none ever names another transaction
-      if (inBackup.has('transaction_codes')) {
+      if (hasTable(from, 'transaction_codes')) {
         copyRows('transaction_codes', 'INSERT OR IGNORE');
       }
       db.exec('COMMIT');
@@ -163,6 +171,7 @@ export function restoreBackup(file: string): { previous: string } {
       throw err;
     }
   } finally {
+    forgetState(db);
     from.close();
   }
   // An older backup has transactions without a code

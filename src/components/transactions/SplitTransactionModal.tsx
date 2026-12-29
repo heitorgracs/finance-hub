@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useMemo, useState } from 'react';
 import { Plus } from 'lucide-react';
+import { replacePrimaryTag } from '../../domain/replacePrimaryTag';
 import type { ReserveUse, Transaction } from '../../domain/types';
 import { getThirdPartyDeposits, round2 } from '../../domain/calculations';
 import { getBucketsFor, getDirection, getTagsFor, getTransactionDirection } from '../../domain/classification';
@@ -25,7 +26,7 @@ export interface SplitTransactionModalProps {
 export function SplitTransactionModal({ transaction: splittingTx, onClose }: SplitTransactionModalProps) {
   const { state, privacyMode, splitTransaction } = useFinance();
   const [splitParts, setSplitParts] = useState<
-    Array<{ id: string; description: string; amount: string; bucketId: string | null; tagId: string; use: ReserveUse }>
+    Array<{ id: string; description: string; amount: string; bucketId: string | null; tagIds: string[]; use: ReserveUse }>
   >([]);
   const owner = useMemo(
     () => (splittingTx ? getThirdPartyDeposits(state).get(splittingTx.id) : undefined),
@@ -60,7 +61,7 @@ export function SplitTransactionModal({ transaction: splittingTx, onClose }: Spl
         description: `${tx.description} · Parte 1`,
         amount: String(half).replace('.', ','),
         bucketId: tx.bucketId,
-        tagId: tx.tagIds[0] ?? '',
+        tagIds: tx.tagIds,
         use: 'SPENDING',
       },
       {
@@ -68,7 +69,7 @@ export function SplitTransactionModal({ transaction: splittingTx, onClose }: Spl
         description: `${tx.description} · Parte 2`,
         amount: String(rest).replace('.', ','),
         bucketId: null,
-        tagId: '',
+        tagIds: [],
         use: 'DEBT',
       },
     ]);
@@ -99,7 +100,7 @@ export function SplitTransactionModal({ transaction: splittingTx, onClose }: Spl
       description: part.description.trim(),
       amount: round2(parseMoney(part.amount)),
       bucketId: part.bucketId,
-      tagIds: part.tagId ? [part.tagId] : [],
+      tagIds: part.tagIds,
       ...(owner ? { reserveUse: part.use } : {}),
     }));
     splitTransaction(splittingTx.id, payload);
@@ -114,7 +115,7 @@ export function SplitTransactionModal({ transaction: splittingTx, onClose }: Spl
       title="Dividir transação"
       subtitle={
         splittingTx
-          ? `${splittingTx.description} · Original: ${formatBRL(splittingTx.amount, {
+          ? `${splittingTx.description} · Original: ${formatBRL(splittingTx.amount, { decimals: 2,
               masked: privacyMode,
             })}`
           : undefined
@@ -142,7 +143,7 @@ export function SplitTransactionModal({ transaction: splittingTx, onClose }: Spl
             <span>
               Soma das partes:{' '}
               <strong className="font-mono-num text-[var(--text-primary)]">
-                {formatBRL(splitSum, { masked: privacyMode })}
+                {formatBRL(splitSum, { decimals: 2, masked: privacyMode })}
               </strong>
             </span>
             {Math.abs(splitDiff) < 0.01 ? (
@@ -152,8 +153,8 @@ export function SplitTransactionModal({ transaction: splittingTx, onClose }: Spl
             ) : (
               <Badge color="var(--semantic-warning)" dot>
                 {splitDiff > 0
-                  ? `Faltam ${formatBRL(splitDiff, { masked: privacyMode })}`
-                  : `Excede ${formatBRL(Math.abs(splitDiff), { masked: privacyMode })}`}
+                  ? `Faltam ${formatBRL(splitDiff, { decimals: 2, masked: privacyMode })}`
+                  : `Excede ${formatBRL(Math.abs(splitDiff), { decimals: 2, masked: privacyMode })}`}
               </Badge>
             )}
           </div>
@@ -246,19 +247,19 @@ export function SplitTransactionModal({ transaction: splittingTx, onClose }: Spl
                   )}
 
                   <InlineSelect
-                    value={part.tagId}
+                    value={part.tagIds[0] ?? ''}
                     ariaLabel={`Tag da parte ${idx + 1}`}
                     onChange={(val) =>
                       setSplitParts((prev) =>
                         prev.map((p) =>
-                          p.id === part.id ? { ...p, tagId: val } : p
+                          p.id === part.id ? { ...p, tagIds: replacePrimaryTag(p.tagIds, val) } : p
                         )
                       )
                     }
                     className="h-8 w-full"
                     options={[
                       { value: '', label: 'Sem tag', color: 'var(--border-strong)', muted: true },
-                      ...getTagsFor(state.tags, direction, [part.tagId]).map((t) => ({
+                      ...getTagsFor(state.tags, direction, part.tagIds).map((t) => ({
                         value: t.id,
                         label: t.name,
                         color: t.color,
@@ -283,7 +284,7 @@ export function SplitTransactionModal({ transaction: splittingTx, onClose }: Spl
                   description: `${splittingTx.description} · Parte ${prev.length + 1}`,
                   amount: splitDiff > 0 ? String(splitDiff).replace('.', ',') : '0,00',
                   bucketId: null,
-                  tagId: '',
+                  tagIds: [],
                   use: 'SPENDING',
                 },
               ])

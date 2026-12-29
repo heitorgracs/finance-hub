@@ -51,7 +51,7 @@ export function MoneyBar({ places, colors, focus, onFocus, accountName, masked }
 
   return (
     <figure data-testid="money-bar" data-ref="CON-04" aria-label="Onde está o dinheiro">
-      <figcaption className="mb-2.5 flex flex-wrap justify-between gap-x-6 gap-y-1 text-sm text-[var(--text-secondary)]">
+      <figcaption className="mb-2 flex flex-wrap justify-between gap-x-6 gap-y-1 text-sm text-[var(--text-secondary)]">
         {sides.map((side) => (
           <span key={side.kind}>
             {side.kind === 'account' ? 'Nas contas' : 'Em cofrinhos'}
@@ -65,7 +65,7 @@ export function MoneyBar({ places, colors, focus, onFocus, accountName, masked }
             key={side.kind}
             style={{ flex: `${side.amount} 1 0%`, minWidth: side.list.length * 8 }}
           >
-            <div className="flex h-20 gap-[3px] sm:h-24">
+            <div className="flex h-14 gap-[3px]">
               {side.list.map((place) => {
                 const isOn = focus === null || focus === place.accountId;
                 const value = values.get(place.id) ?? 0;

@@ -1,7 +1,8 @@
 import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isInvestmentIncome, type FlowGroup, type FlowGroupId, type FlowKind, type FlowNode, type MoneyFlow } from '../../domain/moneyFlow';
 import type { Point } from '../ui/HoverTip';
-import { placeKey } from '../../hooks/useTweened';
+import { orderKey } from '../../hooks/useTweened';
+import { useWindowHeight } from '../../hooks/useWindowHeight';
 import { formatBRL } from '../../utils/format';
 
 export const FLOW_COLORS: Record<FlowKind, string> = {
@@ -33,6 +34,9 @@ const STACKS: FlowGroupId[][] = [
 ];
 /** Two lines of text above the bar of a group. */
 const GROUP_LABEL = 44;
+/** Height of everything else on the screen of the month, from the menu to the four facts. */
+const AROUND = 497;
+
 /** Space that keeps a pending amount out of the trunk, which only adds what has moved. */
 const PENDING_GAP = 7;
 /** Space between the last group and what goes past it, straight to the trunk. */
@@ -50,9 +54,16 @@ export const newsKey = (key: string) => `+${key}`;
 /** The part of a node that goes through a group. */
 export const linkKey = (nodeKey: string, group: FlowGroupId) => `>${group}|${nodeKey}`;
 
-/** How much of the other month was reached. */
-export const formatShare = (share: number) =>
-  share < 0.01 ? 'menos de 1%' : `${Math.round(share * 100).toLocaleString('pt-BR')}%`;
+/** Percent above (or below) the other month, from the amount over what it was there: 1.72 is 72. */
+export const getChangePercent = (share: number) => {
+  const percent = Math.round((share - 1) * 100);
+  // Only what is gone altogether is 100% less
+  return percent === -100 && share > 0 ? -99 : percent;
+};
+const formatChange = (share: number) => {
+  const percent = getChangePercent(share);
+  return `${percent > 0 ? '+' : percent < 0 ? '−' : ''}${Math.abs(percent).toLocaleString('pt-BR')}%`;
+};
 
 export interface FlowFigureProps {
   flow: MoneyFlow;
@@ -60,7 +71,7 @@ export interface FlowFigureProps {
   values: ReadonlyMap<string, number>;
   /** What each node gained (or lost) on the chosen day, or against another month, by `flowKey`. */
   news: ReadonlyMap<string, number>;
-  /** While comparing: each node over its total in the other month, by `flowKey`. Shown in place of the change. */
+  /** While comparing: each node (by `flowKey`) and group (by id) over its total in the other month. Shown as a percent, in place of the change. */
   shares: ReadonlyMap<string, number>;
   /** Since when, in words, for who does not see the figure. */
   newsSince: string;
@@ -85,7 +96,7 @@ interface Item {
   node: FlowNode;
   value: number;
   presence: number;
-  rank: number;
+  key: string;
   /** Animated size of what is new, and how visible its amount is. */
   fresh: number;
   freshText: number;
@@ -115,6 +126,20 @@ interface Placed extends Item {
 }
 
 /** Both sides of the month: every ribbon enters or leaves the same trunk, so they must add up. */
+let ruler: CanvasRenderingContext2D | null = null;
+/** The name that fits beside the bar: whole, then short, then cut. The hover always has it whole. */
+function fitLabel({ label, shortLabel }: FlowNode, room: number): string {
+  ruler ??= document.createElement('canvas').getContext('2d');
+  if (!ruler) return label;
+  ruler.font = `15px ${getComputedStyle(document.body).fontFamily}`;
+  const fits = (text: string) => ruler!.measureText(text).width <= room;
+  if (fits(label)) return label;
+  if (fits(shortLabel)) return shortLabel;
+  let end = shortLabel.length;
+  while (end > 1 && !fits(`${shortLabel.slice(0, end).trimEnd()}…`)) end -= 1;
+  return `${shortLabel.slice(0, end).trimEnd()}…`;
+}
+
 export function FlowFigure({ flow, values, news, shares, newsSince, focus, masked, onPoint, onLeave, onSelect, onPointGroup, onSelectGroup }: FlowFigureProps) {
   const box = useRef<HTMLDivElement>(null);
   const stripes = `stripes${useId().replace(/[^\w-]/g, '')}`;
@@ -143,13 +168,17 @@ export function FlowFigure({ flow, values, news, shares, newsSince, focus, maske
   const told = useRef(new Map<string, { change: number; share?: number }>());
   useMemo(() => {
     for (const [key, change] of news) told.current.set(key, { change, share: shares.get(key) });
+    for (const [key, share] of shares) if (!news.has(key)) told.current.set(key, { change: share - 1, share });
   }, [news, shares]);
 
   const small = width < 700;
+  const windowHeight = useWindowHeight();
   const labelWidth = small ? 120 : Math.min(240, width * 0.2);
   const barWidth = small ? 8 : 12;
-  const slotMin = small ? 36 : 38;
-  const gap = small ? 6 : 5;
+
+  /** 1 when `other` is above, 0 when below, and in between while the two trade places. */
+  const above = (item: Item, other: Item) =>
+    item.key < other.key ? 1 - (values.get(orderKey(item.key, other.key)) ?? 0) : (values.get(orderKey(other.key, item.key)) ?? 1);
 
   const nodesOf = (side: 'from' | 'to'): Item[] =>
     [...values]
@@ -173,14 +202,14 @@ export function FlowFigure({ flow, values, news, shares, newsSince, focus, maske
             node,
             value,
             presence: values.get(presenceKey(key)) ?? 1,
-            rank: values.get(placeKey(key)) ?? 0,
+            key,
             fresh: freshValue,
             freshText: values.get(presenceKey(fresh)) ?? 0,
             strands,
           },
         ];
       })
-      .sort((a, b) => a.rank - b.rank);
+      .sort((a, b) => above(a, b) - above(b, a) || (a.key < b.key ? -1 : 1));
   const from = nodesOf('from');
   const to = nodesOf('to');
   /** What crosses the trunk; a pending amount has not left yet. */
@@ -190,7 +219,11 @@ export function FlowFigure({ flow, values, news, shares, newsSince, focus, maske
   // A node counts as much as it is present, so nothing jumps when one enters or leaves
   const countOf = (list: Item[]) => list.reduce((acc, item) => acc + item.presence, 0);
   const count = Math.max(countOf(from), countOf(to));
-  const height = Math.max(small ? 440 : 400, count * (slotMin + gap) + 72);
+  // Takes what the window has left, between the size at which names still read and the one with room to spare
+  const row = small ? 42 : Math.min(43, Math.max(38, (windowHeight - AROUND - 12) / Math.max(1, count)));
+  const gap = small ? 6 : 3 + (row - 38) * 0.4;
+  const slotMin = row - gap;
+  const height = Math.max(small ? 440 : 340, count * row + 12, small ? 0 : Math.min(windowHeight - AROUND, Math.max(400, count * 43 + 72)));
 
   // The largest scale at which every bar still has room for its label
   const slot = (item: Item, scale: number) => Math.max(item.value * scale, slotMin * item.presence);
@@ -218,8 +251,6 @@ export function FlowFigure({ flow, values, news, shares, newsSince, focus, maske
   const trunkTop = Math.min((height - trunkHeight) / 2, height - trunkHeight - pending);
   const middleX = width / 2;
 
-  /** 1 when `other` is above, 0 when below, and in between while the two trade places. */
-  const above = (item: Item, other: Item) => Math.max(0, Math.min(1, (item.rank - other.rank) * 2 + 0.5));
   const place = (list: Item[]): Placed[] => {
     const top = (height - need(list, scale)) / 2;
     // Groups meet the trunk first, then what goes straight to it
@@ -370,7 +401,7 @@ export function FlowFigure({ flow, values, news, shares, newsSince, focus, maske
       const anchor = isFrom ? 'end' : 'start';
       const amount = formatBRL(value, { masked });
       const { change, share } = told.current.get(flowKey(node)) ?? { change: 0 };
-      const changeText = share !== undefined ? formatShare(share) : `${change < 0 ? '−' : '+'}${formatBRL(Math.abs(change), { masked })}`;
+      const changeText = share !== undefined ? formatChange(share) : `${change < 0 ? '−' : '+'}${formatBRL(Math.abs(change), { masked })}`;
       const isNews = news.has(flowKey(node));
       const changeLabel = !small && freshText > 0 && (
         <tspan
@@ -470,7 +501,7 @@ export function FlowFigure({ flow, values, news, shares, newsSince, focus, maske
             </>
           )}
           <text x={textX} y={middle - 3} textAnchor={anchor} opacity={textOpacity} className="fill-[var(--text-secondary)]">
-            {small ? node.shortLabel : node.label}
+            {small ? node.shortLabel : fitLabel(node, labelWidth - 14)}
           </text>
           <text
             x={textX}
@@ -510,6 +541,8 @@ export function FlowFigure({ flow, values, news, shares, newsSince, focus, maske
           ? ribbon(x + barWidth, y + from, middleX - barWidth / 2, trunkY + from, thick)
           : ribbon(middleX + barWidth / 2, trunkY + from, x, y + from, thick);
       const slice = Math.min(1, fresh / value) * h;
+      const compared = told.current.get(id)?.share;
+      const comparedOpacity = values.get(presenceKey(newsKey(id))) ?? 0;
       const amount = formatBRL(value, { masked });
       const textOpacity = Math.max(0, (presence - 0.6) / 0.4);
       return (
@@ -519,7 +552,7 @@ export function FlowFigure({ flow, values, news, shares, newsSince, focus, maske
           tabIndex={0}
           data-testid={`flow-${id}`}
           data-ref={isFrom ? 'INI-03.d' : 'INI-03.e'}
-          aria-label={`${group.label}: ${amount}`}
+          aria-label={`${group.label}: ${amount}${shares.has(id) ? `, ${formatChange(shares.get(id)!)} ${newsSince}` : ''}`}
           style={{ opacity: focus.size > 0 && !isOn ? 0.18 : 1, transition: 'opacity 260ms' }}
           className="cursor-pointer outline-none [&:focus-visible>.bar]:stroke-[var(--text-primary)] [&:focus-visible>.bar]:stroke-2"
           onPointerMove={(e) => onPointGroup(group, { x: e.clientX, y: e.clientY })}
@@ -565,7 +598,20 @@ export function FlowFigure({ flow, values, news, shares, newsSince, focus, maske
             paintOrder="stroke"
           >
             <text x={x + barWidth / 2} y={y - 26}>{group.label}</text>
-            <text x={x + barWidth / 2} y={y - 9} className="font-semibold">{amount}</text>
+            <text x={x + barWidth / 2} y={y - 9} className="font-semibold">
+              {amount}
+              {compared !== undefined && comparedOpacity > 0 && (
+                <tspan
+                  data-testid={shares.has(id) ? `flow-news-${id}` : undefined}
+                  fontSize={12}
+                  fontWeight={500}
+                  opacity={comparedOpacity}
+                  style={{ fill: compared <= 1 ? 'var(--text-tertiary)' : color }}
+                >
+                  {`\u2002${formatChange(compared)}`}
+                </tspan>
+              )}
+            </text>
           </g>
         </g>
       );

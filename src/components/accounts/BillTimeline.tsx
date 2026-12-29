@@ -4,7 +4,7 @@ import { getMonthName, getMonthTitle } from '../../domain/narrative';
 import { getBillAmount, type BillMonth, type BillMonthKind } from '../../domain/stories/accounts';
 import type { FinancialAccount } from '../../domain/types';
 import { useTweened } from '../../hooks/useTweened';
-import { cn, formatBRL } from '../../utils/format';
+import { cn, formatBRL, shiftMonth } from '../../utils/format';
 import { TipContent } from '../ui/HoverTip';
 import { useInfoTip } from './useInfoTip';
 
@@ -38,10 +38,12 @@ export interface BillTimelineProps {
   onSelect: (month: string) => void;
   labelOf: (card: FinancialAccount) => string;
   masked: boolean;
+  /** A purchase being tried: what each of the next months would also have. */
+  trying?: { amount: number; from: string; count: number };
 }
 
 /** Bills by the month they are due. A click brings the month's purchases below. */
-export function BillTimeline({ months, selected, onSelect, labelOf, masked }: BillTimelineProps) {
+export function BillTimeline({ months: known, trying, selected, onSelect, labelOf, masked }: BillTimelineProps) {
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [offset, setOffset] = useState<number | null>(null);
@@ -58,9 +60,17 @@ export function BillTimeline({ months, selected, onSelect, labelOf, masked }: Bi
     return () => observer.disconnect();
   }, []);
 
+  const extraOf = (month: string) => (trying && trying.amount > 0 && month >= trying.from && month < shiftMonth(trying.from, trying.count) ? trying.amount : 0);
+  const months = useMemo(() => {
+    const last = known.at(-1)?.month;
+    if (!trying || trying.amount <= 0 || !last) return known;
+    const list = [...known];
+    for (let month = shiftMonth(last, 1); month < shiftMonth(trying.from, trying.count); month = shiftMonth(month, 1)) list.push({ month, kind: 'future', amount: 0, bills: [] });
+    return list;
+  }, [known, trying]);
   const target = useMemo(() => new Map(months.map((m) => [m.month, m.amount])), [months]);
   const values = useTweened(target);
-  const max = Math.max(...months.map((m) => m.amount), 1);
+  const max = Math.max(...months.map((m) => m.amount + extraOf(m.month)), 1);
 
   // As many months as fit, starting a little before the next bill
   const room = Math.max(4, Math.floor(width / (width < 700 ? 36 : 54)));
@@ -153,6 +163,13 @@ export function BillTimeline({ months, selected, onSelect, labelOf, masked }: Bi
                 style={{ opacity: lit ? 1 : 0.35 }}
               >
                 <span className="relative flex h-44 items-end justify-center sm:h-56">
+                  {extraOf(item.month) > 0 && (
+                    <span
+                      data-testid="bill-trying"
+                      className="absolute w-[62%] max-w-[38px] rounded-t-[4px] bg-[var(--text-primary)]"
+                      style={{ bottom: `${((values.get(item.month) ?? 0) / max) * 86}%`, height: `${(extraOf(item.month) / max) * 86}%`, minHeight: 3 }}
+                    />
+                  )}
                   <span
                     className="relative w-[62%] max-w-[38px] rounded-t-[4px]"
                     style={{

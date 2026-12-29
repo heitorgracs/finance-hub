@@ -4,11 +4,13 @@ import {
   getCofrinhoMovement,
   getCofrinhoOwner,
   getCoverOwner,
+  getDaysInMonth,
   getMonthlySummary,
   round2,
 } from './calculations';
-import { todayIso } from './localDate';
-import type { FinanceState, Transaction } from './types';
+import { createDayFinder, getDayNumber, todayIso } from './localDate';
+import { countStart, createPicker, getOrAdd, getTransactionsByMonth, keepByPick, keepByText } from './stateCache';
+import type { FinanceState, FinancialAccount, Transaction } from './types';
 
 export interface ReconciliationPart {
   id: 'CARD_TIMING' | 'DEBT_PAID' | 'THIRD_PARTY' | 'UNPAIRED_INTERNAL' | 'HIDDEN' | 'ACCOUNTS_CHANGE';
@@ -30,12 +32,14 @@ export interface CashReconciliation {
 const PAIR_TOLERANCE = 0.05;
 const PAIR_MAX_DAYS = 2;
 
-function normalize(text: string): string {
-  return text
+const normalize = keepByText((text) =>
+  text
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase();
-}
+    .toLowerCase()
+);
+
+const namesArrival = keepByText((text) => /\b(recebid[ao]|resgate|deposito)\b/.test(normalize(text)));
 
 /** Change a transaction causes in the balance of its bank account. */
 export function getBankCashEffect(tx: Transaction): number {
@@ -47,14 +51,13 @@ export function getBankCashEffect(tx: Transaction): number {
   // TRANSFER has no direction of its own: money out unless the text says otherwise.
   const comesIn =
     tx.cashFlowCategory === 'RESGATE' ||
-    /\b(recebid[ao]|resgate|deposito)\b/.test(normalize(tx.description));
+    namesArrival(tx.description);
   return comesIn ? amount : -amount;
 }
 
 export function daysBetween(dateA: string, dateB: string): number {
-  const a = Date.parse(`${dateA.slice(0, 10)}T00:00:00Z`);
-  const b = Date.parse(`${dateB.slice(0, 10)}T00:00:00Z`);
-  return Number.isNaN(a) || Number.isNaN(b) ? Infinity : Math.abs(a - b) / 86_400_000;
+  const days = Math.abs(getDayNumber(dateA) - getDayNumber(dateB));
+  return Number.isNaN(days) ? Infinity : days;
 }
 
 const isInternal = (tx: Transaction) =>
@@ -71,8 +74,9 @@ function isPair(a: Transaction, b: Transaction): boolean {
 /** Takes from `candidates` the first match of each item and returns the matched ids of both sides. */
 function matchOneToOne(items: Transaction[], candidates: Transaction[]): Set<string> {
   const matched = new Set<string>();
+  const near = createDayFinder(candidates, PAIR_MAX_DAYS);
   for (const item of items) {
-    const match = candidates
+    const match = near(item.date)
       .filter((c) => c.accountId !== item.accountId && !matched.has(c.id) && isPair(item, c))
       .sort((a, b) => daysBetween(a.date, item.date) - daysBetween(b.date, item.date))[0];
     if (!match) continue;
@@ -80,6 +84,82 @@ function matchOneToOne(items: Transaction[], candidates: Transaction[]): Set<str
     matched.add(match.id);
   }
   return matched;
+}
+
+const readAccounts = (state: Pick<FinanceState, 'accounts'>) => {
+  const types = new Map(state.accounts.map((a) => [a.id, a.type]));
+  return {
+    isCard: (tx: Transaction) => types.get(tx.accountId) === 'CREDIT_CARD',
+    isBank: (tx: Transaction) => types.has(tx.accountId) && types.get(tx.accountId) !== 'CREDIT_CARD',
+  };
+};
+
+const isBillPayment = keepByText((text) =>
+  /pagamento de fatura|pagto fatura|pgto fatura|fatura cartao|boleto mercado pago/.test(
+    normalize(text).replace(/\s+/g, ' ')
+  )
+);
+const isBillPaymentText = (tx: Transaction) => isBillPayment(tx.description);
+
+/** Internal halves are matched over all months: a pair can straddle the turn of the month. */
+const pickInternals = createPicker((_state: FinanceState, accounts: FinancialAccount[]) => {
+  const { isCard, isBank } = readAccounts({ accounts });
+  return (tx) =>
+    isInternal(tx)
+      ? (isBank(tx) && !tx.isHiddenFromReports && !getCofrinhoMovement(tx)) || (isCard(tx) && tx.type === 'INCOME')
+      : tx.type === 'INCOME' && isCard(tx) && /pagamento\s+recebido/i.test(tx.description);
+});
+
+/**
+ * What can decide a pair of the month: its days, and the ones before and after them until some
+ * days pass without any movement. Farther than that, no choice reaches the month.
+ */
+function pickAround(transactions: Transaction[], month: string): Transaction[] {
+  const days = [...new Set(transactions.map((tx) => getDayNumber(tx.date)))].filter((day) => !Number.isNaN(day)).sort((a, b) => a - b);
+  let start = getDayNumber(`${month}-01`);
+  let end = start + getDaysInMonth(month) - 1;
+  for (let i = countStart(days, (day) => day < start) - 1; i >= 0 && start - days[i] <= PAIR_MAX_DAYS; i -= 1) start = days[i];
+  for (let i = countStart(days, (day) => day <= end); i < days.length && days[i] - end <= PAIR_MAX_DAYS; i += 1) end = days[i];
+  return transactions.filter((tx) => {
+    const day = getDayNumber(tx.date);
+    return day >= start && day <= end;
+  });
+}
+
+interface InternalMatches {
+  paired: Set<string>;
+  matchedToCard: Set<string>;
+  findPaired: (date: string) => Transaction[];
+}
+
+const getMatchedMonths = keepByPick(
+  (state: FinanceState) => pickInternals(state, state.accounts),
+  (internals) => ({ internals, byMonth: new Map<string, InternalMatches>() }),
+  (state) => [state.accounts]
+);
+
+function matchInternals(state: FinanceState, month: string): InternalMatches {
+  const known = getMatchedMonths(state);
+  return getOrAdd(known.byMonth, month, () => {
+    const transactions = pickAround(known.internals, month);
+    const { isCard, isBank } = readAccounts(state);
+    const internals = transactions.filter(isBank);
+    const outgoing = internals.filter((tx) => getBankCashEffect(tx) < 0);
+    const incoming = internals.filter((tx) => getBankCashEffect(tx) > 0);
+    const paired = matchOneToOne(
+      outgoing.filter((tx) => !isBillPaymentText(tx)),
+      incoming
+    );
+    const matchedToCard = matchOneToOne(
+      outgoing.filter((tx) => !paired.has(tx.id)),
+      transactions.filter(isCard)
+    );
+    const findPaired = createDayFinder(
+      internals.filter((tx) => paired.has(tx.id)),
+      PAIR_MAX_DAYS
+    );
+    return { paired, matchedToCard, findPaired };
+  });
 }
 
 /**
@@ -93,9 +173,7 @@ export function getCashReconciliation(
   today: string = todayIso()
 ): CashReconciliation {
   const { depoisDeInvestir: leftover } = getMonthlySummary(state, month, today);
-  const accountType = new Map(state.accounts.map((a) => [a.id, a.type]));
-  const isCard = (tx: Transaction) => accountType.get(tx.accountId) === 'CREDIT_CARD';
-  const isBank = (tx: Transaction) => accountType.has(tx.accountId) && !isCard(tx);
+  const { isCard, isBank } = readAccounts(state);
   const resolveCofrinho = createCofrinhoResolver(state.cofrinhos);
 
   const totals = new Map<ReconciliationPart['id'], { amount: number; ids: string[] }>();
@@ -121,33 +199,10 @@ export function getCashReconciliation(
     add('CARD_TIMING', raisesLeftover ? amount : -(amount + covered), tx.id);
   }
 
-  // Internal halves are matched over all months: a pair can straddle the turn of the month.
-  const internals = state.transactions.filter(
-    (tx) => isBank(tx) && isInternal(tx) && !tx.isHiddenFromReports && !getCofrinhoMovement(tx)
-  );
-  const isBillPaymentText = (tx: Transaction) =>
-    /pagamento de fatura|pagto fatura|pgto fatura|fatura cartao|boleto mercado pago/.test(
-      normalize(tx.description).replace(/\s+/g, ' ')
-    );
-  const outgoing = internals.filter((tx) => getBankCashEffect(tx) < 0);
-  const incoming = internals.filter((tx) => getBankCashEffect(tx) > 0);
-  const paired = matchOneToOne(
-    outgoing.filter((tx) => !isBillPaymentText(tx)),
-    incoming
-  );
-  const cardCredits = state.transactions.filter(
-    (tx) =>
-      isCard(tx) &&
-      tx.type === 'INCOME' &&
-      (isInternal(tx) || /pagamento\s+recebido/i.test(tx.description))
-  );
-  const matchedToCard = matchOneToOne(
-    outgoing.filter((tx) => !paired.has(tx.id)),
-    cardCredits
-  );
+  const { paired, matchedToCard, findPaired } = matchInternals(state, month);
 
-  for (const tx of state.transactions) {
-    if (!isBank(tx) || tx.date.slice(0, 7) !== month) continue;
+  for (const tx of getTransactionsByMonth(state).get(month) ?? []) {
+    if (!isBank(tx)) continue;
     const cash = getBankCashEffect(tx);
     if (cash === 0) continue;
     add('ACCOUNTS_CHANGE', cash, tx.id);
@@ -168,9 +223,8 @@ export function getCashReconciliation(
     } else if (isInternal(tx) || tx.type === 'TRANSFER') {
       const otherHalfInMonth =
         paired.has(tx.id) &&
-        internals.some(
+        findPaired(tx.date).some(
           (other) =>
-            paired.has(other.id) &&
             other.accountId !== tx.accountId &&
             getBankCashEffect(other) * cash < 0 &&
             other.date.slice(0, 7) === month &&

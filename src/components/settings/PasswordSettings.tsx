@@ -32,7 +32,7 @@ export function PasswordSettings() {
       {lock.state === 'NONE' ? (
         <FormRow
           label="O app abre sem senha"
-          note="A senha criptografa o banco, os backups e as chaves da Pluggy e da Binance."
+          note="A senha é opcional e ajuda quem divide o computador: ela criptografa o banco, os backups e as chaves da Pluggy e da Binance."
         >
           <Button variant="primary" onClick={askForPassword} data-testid="password-create">
             Criar senha

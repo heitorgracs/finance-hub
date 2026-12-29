@@ -96,7 +96,7 @@ function BucketForm({
   };
 
   return (
-    <form id="bucket-editor-form" onSubmit={save} className="space-y-6 py-1">
+    <form id="bucket-editor-form" onSubmit={save} className="space-y-5 py-1">
       <div>
         <label htmlFor="bucket-name-input" className="mb-2 block text-sm text-[var(--text-secondary)]">
           Nome

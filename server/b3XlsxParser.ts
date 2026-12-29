@@ -6,6 +6,8 @@ import type {
   B3Position,
 } from '../src/domain/types.ts';
 import { round2 } from '../src/domain/calculations.ts';
+import { describeDoubtfulBond, isFromSheet, isSameBroker, isSameGroup, isSameQuantity, isSameTicker, matchBonds } from './holdings.ts';
+import { isStockUnit } from './units.ts';
 
 export type B3ReportType = 'POSICAO' | 'MOVIMENTACAO' | 'NEGOCIACAO' | 'MISTO';
 
@@ -31,6 +33,10 @@ interface ParsedPositionRow {
   netValue: number;
   maturityDate?: string;
   rateLabel?: string;
+  isin?: string;
+  issuer?: string;
+  /** From the list of share loans, which repeats tickers of the other lists. */
+  loan?: 'LENT' | 'BORROWED';
 }
 
 interface ParsedMovementRow {
@@ -136,21 +142,6 @@ export function extractTicker(rawCodeOrProduct: string): string {
   return firstSegment.slice(0, 40);
 }
 
-const B3_STOCK_UNITS = new Set([
-  'TAEE11',
-  'SAPR11',
-  'KLBN11',
-  'SANB11',
-  'BPAC11',
-  'ENGI11',
-  'ALUP11',
-  'IGTI11',
-  'TRPL11',
-  'CPLE11',
-  'RNEW11',
-  'SULA11',
-]);
-
 function inferAssetClassFromSheetAndTicker(
   sheetName: string,
   ticker: string,
@@ -160,40 +151,25 @@ function inferAssetClassFromSheetAndTicker(
   const normProd = normalizeHeader(productName);
   const upperTicker = ticker.toUpperCase();
 
-  if (B3_STOCK_UNITS.has(upperTicker)) {
+  if (isStockUnit(upperTicker, productName)) {
     return 'ACAO';
   }
 
-  if (
-    normSheet.includes('renda fixa') ||
-    normSheet.includes('tesouro') ||
-    normProd.includes('tesouro') ||
-    normProd.includes('cdb') ||
-    normProd.includes('lci') ||
-    normProd.includes('lca') ||
-    normProd.includes('cri') ||
-    normProd.includes('cra') ||
-    normProd.includes('debenture')
-  ) {
+  // The sheet says what it lists; a name is only read when the sheet does not
+  if (normSheet.includes('renda fixa') || normSheet.includes('tesouro')) return 'RENDA_FIXA';
+  if (normSheet.includes('bdr')) return 'BDR';
+  const isEtf = /\b(etf|ishares|bova11|ivvb11)\b/.test(normProd);
+  if (normSheet.includes('etf')) return 'ETF';
+  if (normSheet.includes('fundo') || normSheet.includes('fii')) return isEtf ? 'ETF' : 'FII';
+
+  const isListed = /^[A-Z]{4}\d{1,2}$/.test(upperTicker);
+  if (/\b(tesouro|debentures?)\b/.test(normProd) || (!isListed && /\b(cdb|lci|lca|cri|cra)\b/.test(normProd))) {
     return 'RENDA_FIXA';
   }
-  if (normSheet.includes('bdr') || /\d{2}$/.test(ticker) && (ticker.endsWith('34') || ticker.endsWith('35') || ticker.endsWith('32') || ticker.endsWith('33'))) {
-    return 'BDR';
-  }
-  if (normSheet.includes('etf') || normProd.includes('etf') || normProd.includes('ishares') || normProd.includes('bova11') || normProd.includes('ivvb11')) {
-    return 'ETF';
-  }
-  if (
-    normSheet.includes('fundo') ||
-    normSheet.includes('fii') ||
-    normProd.includes('fii') ||
-    normProd.includes('fundo de investimento imobiliario')
-  ) {
-    return 'FII';
-  }
-  if (normSheet.includes('acao') || normSheet.includes('acoes')) {
-    return 'ACAO';
-  }
+  if (/3[2-5]$/.test(ticker)) return 'BDR';
+  if (isEtf) return 'ETF';
+  if (/\bfii\b|\bfundo de investimento imobiliario\b/.test(normProd)) return 'FII';
+  if (normSheet.includes('acao') || normSheet.includes('acoes')) return 'ACAO';
 
   // Fallback by ticker suffix
   if (ticker.endsWith('11')) {
@@ -212,6 +188,14 @@ function getColumnValue(row: Record<string, unknown>, candidates: string[]): unk
     }
   }
   return undefined;
+}
+
+/** Fixed income has a market value and the one of its curve, and the first may come empty. */
+function getAmount(row: Record<string, unknown>, candidates: string[], updated: 'valor atualizado' | 'preco atualizado'): number {
+  const amount = parseBrNumber(getColumnValue(row, candidates));
+  if (amount !== 0) return amount;
+  const filled = Object.entries(row).find(([key, value]) => normalizeHeader(key).includes(updated) && parseBrNumber(value) !== 0);
+  return filled ? parseBrNumber(filled[1]) : 0;
 }
 
 function isMovementSheet(headers: string[]): boolean {
@@ -309,6 +293,7 @@ function parsePositionRows(
   rows: Record<string, unknown>[]
 ): ParsedPositionRow[] {
   const parsed: ParsedPositionRow[] = [];
+  const isLoanSheet = /emprestimo|aluguel/.test(normalizeHeader(sheetName));
 
   for (const row of rows) {
     const rawCode = String(
@@ -323,18 +308,19 @@ function parsePositionRows(
     const ticker = extractTicker(rawCode || rawProduct);
     if (!ticker) continue;
 
-    const quantity = Math.abs(
-      parseBrNumber(getColumnValue(row, ['quantidade', 'qtd', 'quantidade disponivel']))
-    );
+    const signedQuantity = parseBrNumber(getColumnValue(row, ['quantidade', 'qtd', 'quantidade disponivel']));
+    const quantity = Math.abs(signedQuantity);
     const closingPrice = Math.abs(
-      parseBrNumber(getColumnValue(row, ['preco de fechamento', 'preco unitario', 'preco', 'cotacao']))
+      getAmount(row, ['preco de fechamento', 'preco unitario', 'preco', 'cotacao'], 'preco atualizado')
     );
-    const rawUpdatedValue = Math.abs(
-      parseBrNumber(getColumnValue(row, ['valor atualizado', 'valor liquido', 'valor bruto', 'valor']))
-    );
-    const rawGrossValue = Math.abs(
-      parseBrNumber(getColumnValue(row, ['valor bruto', 'valor atualizado']))
-    );
+    const signedValue = getAmount(row, ['valor atualizado', 'valor liquido', 'valor bruto', 'valor'], 'valor atualizado');
+    const rawUpdatedValue = Math.abs(signedValue);
+    const rawGrossValue = Math.abs(getAmount(row, ['valor bruto', 'valor atualizado'], 'valor atualizado'));
+
+    const side = normalizeHeader(String(getColumnValue(row, ['natureza', 'posicao']) ?? ''));
+    // A sold position is something owed: it takes from the portfolio
+    const sign = signedQuantity < 0 || signedValue < 0 || /vendid|lancador/.test(side) ? -1 : 1;
+    const loan = isLoanSheet ? (side.includes('tomador') ? 'BORROWED' : 'LENT') : undefined;
 
     const assetClass = inferAssetClassFromSheetAndTicker(sheetName, ticker, rawProduct);
 
@@ -355,11 +341,16 @@ function parsePositionRows(
 
     const brokerName =
       String(getColumnValue(row, ['instituicao', 'corretora']) ?? 'B3').trim() || 'B3';
+    // In a loan these two are about the contract, not about the share
     const maturityDate =
-      parseExcelDate(getColumnValue(row, ['vencimento', 'data de vencimento'])) ?? undefined;
+      (!loan && parseExcelDate(getColumnValue(row, ['vencimento', 'data de vencimento']))) || undefined;
     const rateRaw = String(
       getColumnValue(row, ['indexador', 'taxa', 'remuneracao']) ?? ''
     ).trim();
+
+    const isBond = assetClass === 'RENDA_FIXA';
+    const isin = isBond ? String(getColumnValue(row, ['isin']) ?? '').toUpperCase().match(/\b[A-Z]{2}[A-Z0-9]{9}\d\b/)?.[0] : undefined;
+    const issuer = isBond ? String(getColumnValue(row, ['emissor']) ?? '').trim() : '';
 
     // Extract clean name (after hyphen if present)
     const nameParts = rawProduct.split(/\s*-\s*/);
@@ -371,16 +362,74 @@ function parsePositionRows(
       name: cleanName || ticker,
       assetClass,
       brokerName,
-      quantity: effectiveQty,
+      quantity: sign * effectiveQty,
       currentPrice,
-      grossValue,
-      netValue,
+      grossValue: sign * grossValue,
+      netValue: sign * netValue,
       maturityDate,
-      rateLabel: rateRaw || undefined,
+      rateLabel: loan ? undefined : rateRaw || undefined,
+      ...(isin ? { isin } : {}),
+      ...(issuer ? { issuer } : {}),
+      loan,
     });
   }
 
   return parsed;
+}
+
+/** Lines of the same asset at the same institution are parts of one holding. */
+function joinRows(rows: ParsedPositionRow[]): ParsedPositionRow[] {
+  const joined = new Map<string, ParsedPositionRow>();
+  for (const row of rows) {
+    const key = [row.ticker, row.brokerName, row.assetClass === 'RENDA_FIXA' ? row.maturityDate : ''].join('|').toUpperCase();
+    const known = joined.get(key);
+    joined.set(
+      key,
+      known
+        ? {
+            ...known,
+            quantity: known.quantity + row.quantity,
+            grossValue: round2(known.grossValue + row.grossValue),
+            netValue: round2(known.netValue + row.netValue),
+          }
+        : row
+    );
+  }
+  return [...joined.values()];
+}
+
+/**
+ * Which known position each line of the report updates, for one ticker. The report lists every
+ * institution, so a position whose broker has another name in it takes the line that is left.
+ */
+function pairRows(rows: ParsedPositionRow[], known: B3Position[]): Map<ParsedPositionRow, B3Position | null> {
+  const pairs = new Map<ParsedPositionRow, B3Position | null>();
+  // What is connected comes first: it stays even without a line, and would be counted twice
+  let free = [...known].sort((a, b) => Number(isFromSheet(a)) - Number(isFromSheet(b)));
+
+  // Parts that a connection reports one by one already are the whole line
+  for (const row of rows) {
+    const here = (name: string) => isSameBroker(name, row.brokerName);
+    const parts = known.filter((p) => !isFromSheet(p) && here(p.brokerName));
+    if (parts.length > rows.filter((r) => here(r.brokerName)).length) {
+      pairs.set(row, null);
+      free = free.filter((p) => !parts.includes(p));
+    }
+  }
+
+  type Match = (row: ParsedPositionRow, p: B3Position) => boolean;
+  const atBroker: Match = (row, p) => isSameBroker(row.brokerName, p.brokerName);
+  const equal: Match = (row, p) => isSameQuantity(row.quantity, p.quantity);
+  const inGroup: Match = (row, p) => isSameGroup(row.brokerName, p.brokerName);
+  const both = (a: Match, b: Match): Match => (row, p) => a(row, p) && b(row, p);
+  for (const match of [both(atBroker, equal), both(inGroup, equal), atBroker, inGroup, equal, () => true] as Match[]) {
+    for (const row of rows) {
+      if (pairs.has(row)) continue;
+      const at = free.findIndex((p) => match(row, p));
+      if (at >= 0) pairs.set(row, free.splice(at, 1)[0]);
+    }
+  }
+  return pairs;
 }
 
 function classifyDividendEvent(
@@ -533,43 +582,85 @@ export function parseB3XlsxBuffer(
     reportType = 'NEGOCIACAO';
   }
 
-  // Merge positions by normalized ticker
-  const positionMap = new Map<string, B3Position>();
-  for (const pos of existingPositions) {
-    positionMap.set(pos.ticker.toUpperCase(), { ...pos });
-  }
-
+  let positions = [...existingPositions];
   let positionsUpdated = 0;
   const warnings: string[] = [];
+  const knownOf = (ticker: string) => positions.filter((p) => isSameTicker(p.ticker, ticker));
+  const newId = (ticker: string, brokerName: string) => {
+    const slug = (text: string) => normalizeHeader(text).replace(/[^a-z0-9]+/g, '-');
+    const taken = new Set(positions.map((p) => p.id));
+    const base = `pos-b3-${slug(ticker)}`;
+    let id = taken.has(base) ? `${base}-${slug(brokerName)}` : base;
+    for (let n = 2; taken.has(id); n += 1) id = `${base}-${slug(brokerName)}-${n}`;
+    return id;
+  };
+
+  // Loaned shares leave custody, but the report may show them in both lists: they only count
+  // when nothing else says how many there are
+  const listed = parsedPositions.filter((row) => !row.loan);
+  const lent = parsedPositions.filter((row) => row.loan === 'LENT');
+  const isWhole = (row: ParsedPositionRow) => {
+    const known = knownOf(row.ticker);
+    return (
+      !listed.some((r) => isSameTicker(r.ticker, row.ticker)) &&
+      known.every((p) => isFromSheet(p) && listed.some((r) => r.assetClass === p.assetClass))
+    );
+  };
+  const rows = joinRows([...listed, ...lent.filter(isWhole)]);
+  const tickersOf = (list: { ticker: string }[]) => [...new Set(list.map((r) => r.ticker))].join(', ');
+  const repeated = lent.filter((row) => !isWhole(row));
+  if (repeated.length > 0) {
+    warnings.push(`${tickersOf(repeated)}: a parte alugada não foi somada, para não contar duas vezes.`);
+  }
+  const borrowed = parsedPositions.filter((row) => row.loan === 'BORROWED');
+  if (borrowed.length > 0) {
+    warnings.push(`${tickersOf(borrowed)}: o que você tomou em aluguel não é seu e ficou fora da carteira.`);
+  }
 
   // A position report lists everything held in each class it has. A class that is not in
   // the file says nothing, and positions from Pluggy follow their own sync.
-  const reportedTickers = new Set(parsedPositions.map((row) => row.ticker.toUpperCase()));
-  const reportedClasses = new Set(
-    parsedPositions.flatMap((row) => [
-      row.assetClass,
-      positionMap.get(row.ticker.toUpperCase())?.assetClass ?? row.assetClass,
-    ])
+  const reportedTickers = new Set(rows.map((row) => row.ticker.toUpperCase()));
+  const reportedClasses = new Set(listed.flatMap((row) => [row.assetClass, ...knownOf(row.ticker).map((p) => p.assetClass)]));
+  const onLoan = new Set(repeated.map((row) => row.ticker.toUpperCase()));
+
+  const updates = new Map<ParsedPositionRow, B3Position | null>();
+  // A bond that a connection reports follows its own sync
+  const isBond = (p: { assetClass: B3AssetClass }) => p.assetClass === 'RENDA_FIXA';
+  const isConnectedBond = (p: B3Position) => isBond(p) && !isFromSheet(p);
+  const bonds = matchBonds(
+    rows.filter(isBond).map((row) => ({ ...row, valuationDate: today, row })),
+    positions.filter(isConnectedBond)
   );
-  const sold = existingPositions.filter(
-    (pos) =>
-      !pos.itemId &&
-      !pos.pluggyInvestmentId &&
-      reportedClasses.has(pos.assetClass) &&
-      !reportedTickers.has(pos.ticker.toUpperCase())
-  );
-  for (const pos of sold) positionMap.delete(pos.ticker.toUpperCase());
+  for (const { row } of bonds.matched) updates.set(row, null);
+  for (const { bond, like } of bonds.doubtful) warnings.push(describeDoubtfulBond(bond, like[0]));
+
+  for (const ticker of reportedTickers) {
+    const pairs = pairRows(
+      rows.filter((row) => isSameTicker(row.ticker, ticker) && !updates.has(row)),
+      knownOf(ticker).filter((p) => !isConnectedBond(p))
+    );
+    for (const [row, position] of pairs) updates.set(row, position);
+  }
+  const updated = new Set(updates.values());
+  const sold = positions.filter((pos) => {
+    if (!isFromSheet(pos) || updated.has(pos)) return false;
+    const ticker = pos.ticker.toUpperCase();
+    return reportedTickers.has(ticker) || (reportedClasses.has(pos.assetClass) && !onLoan.has(ticker));
+  });
+  positions = positions.filter((pos) => !sold.includes(pos));
   if (sold.length > 0) {
+    const names = sold.map((p) => (reportedTickers.has(p.ticker.toUpperCase()) ? `${p.ticker} (${p.brokerName})` : p.ticker));
     warnings.push(
-      `${sold.map((p) => p.ticker).join(', ')}: fora do relatório de posição, então ${sold.length === 1 ? 'saiu' : 'saíram'} da carteira.`
+      `${names.join(', ')}: fora do relatório de posição, então ${sold.length === 1 ? 'saiu' : 'saíram'} da carteira.`
     );
   }
 
-  for (const row of parsedPositions) {
-    const key = row.ticker.toUpperCase();
-    const existing = positionMap.get(key);
+  for (const row of rows) {
+    const existing = updates.get(row);
+    positionsUpdated += 1;
+    if (existing === null) continue;
     if (existing) {
-      positionMap.set(key, {
+      positions[positions.indexOf(existing)] = {
         ...existing,
         name: row.name || existing.name,
         assetClass: row.assetClass || existing.assetClass,
@@ -581,11 +672,13 @@ export function parseB3XlsxBuffer(
         netValue: row.netValue,
         maturityDate: row.maturityDate ?? existing.maturityDate,
         rateLabel: row.rateLabel ?? existing.rateLabel,
+        ...(row.isin ? { isin: row.isin } : {}),
+        ...(row.issuer ? { issuer: row.issuer } : {}),
         valuationDate: today,
-      });
+      };
     } else {
-      positionMap.set(key, {
-        id: `pos-b3-${key.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+      positions.push({
+        id: newId(row.ticker, row.brokerName),
         ticker: row.ticker,
         name: row.name,
         assetClass: row.assetClass,
@@ -597,10 +690,11 @@ export function parseB3XlsxBuffer(
         netValue: row.netValue,
         maturityDate: row.maturityDate,
         rateLabel: row.rateLabel,
+        ...(row.isin ? { isin: row.isin } : {}),
+        ...(row.issuer ? { issuer: row.issuer } : {}),
         valuationDate: today,
       });
     }
-    positionsUpdated += 1;
   }
 
   // Compute weighted average prices from movements/negociacao
@@ -611,26 +705,21 @@ export function parseB3XlsxBuffer(
     sawPosition || existingPositions.some((p) => p.itemId || p.pluggyInvestmentId);
 
   for (const [ticker, data] of avgPrices.entries()) {
-    const key = ticker.toUpperCase();
-    const existing = positionMap.get(key);
-    if (existing) {
+    const known = knownOf(ticker);
+    if (known.length > 0) {
       // Purchases before the period of the file are missing: its average is of another lot
-      if (Math.abs(data.quantity - existing.quantity) > 1e-6) {
-        partial.push(existing.ticker);
+      const held = known.reduce((sum, p) => sum + p.quantity, 0);
+      if (!isSameQuantity(data.quantity, held)) {
+        partial.push(known[0].ticker);
         continue;
       }
-      if (existing.averagePrice !== data.averagePrice) {
-        positionMap.set(key, {
-          ...existing,
-          averagePrice: data.averagePrice,
-        });
-      }
+      positions = positions.map((p) => (known.includes(p) ? { ...p, averagePrice: data.averagePrice } : p));
       averagePricesUpdated += 1;
     } else if (data.quantity > 0 && !knowsHoldings) {
       const assetClass = inferAssetClassFromSheetAndTicker('', ticker, data.product);
       const val = round2(data.quantity * data.averagePrice);
-      positionMap.set(key, {
-        id: `pos-b3-${key.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+      positions.push({
+        id: newId(ticker, data.brokerName),
         ticker,
         name: data.product,
         assetClass,
@@ -654,14 +743,11 @@ export function parseB3XlsxBuffer(
   }
 
   // Extract & deduplicate dividend events
-  const existingDivKeys = new Set<string>(
-    existingDividends.map(
-      (d) =>
-        `${d.ticker.toUpperCase()}|${d.paymentDate}|${d.eventType}|${round2(d.netAmount).toFixed(2)}`
-    )
-  );
-
+  const getDividendKey = (d: Pick<B3DividendEvent, 'ticker' | 'paymentDate' | 'eventType' | 'netAmount'>) =>
+    `${d.ticker.toUpperCase()}|${d.paymentDate}|${d.eventType}|${round2(d.netAmount).toFixed(2)}`;
   const nextDividends: B3DividendEvent[] = [...existingDividends];
+  const known = new Map<string, number[]>();
+  nextDividends.forEach((d, i) => known.set(getDividendKey(d), [...(known.get(getDividendKey(d)) ?? []), i]));
   let dividendsAdded = 0;
 
   for (const row of parsedMovements) {
@@ -671,15 +757,23 @@ export function parseB3XlsxBuffer(
     const netAmount = round2(row.totalValue);
     if (netAmount <= 0) continue;
 
-    const dedupKey = `${row.ticker.toUpperCase()}|${row.date}|${eventType}|${netAmount.toFixed(2)}`;
-    if (existingDivKeys.has(dedupKey)) continue;
+    const { brokerName } = row;
+    const key = getDividendKey({ ticker: row.ticker, paymentDate: row.date, eventType, netAmount });
+    const equal = known.get(key) ?? [];
+    if (equal.some((i) => nextDividends[i].brokerName === brokerName)) continue;
+    // One kept without its broker may be this very payment, and becomes it
+    const unnamed = equal.find((i) => !nextDividends[i].brokerName);
+    if (unnamed !== undefined) {
+      nextDividends[unnamed] = { ...nextDividends[unnamed], brokerName };
+      continue;
+    }
 
     const isProvisioned =
       row.date > today ||
       normalizeHeader(row.movementType).includes('provisionad') ||
       normalizeHeader(row.movementType).includes('a receber');
 
-    existingDivKeys.add(dedupKey);
+    known.set(key, [...equal, nextDividends.length]);
     dividendsAdded += 1;
     nextDividends.push({
       id: `div-b3-${Date.now()}-${dividendsAdded}`,
@@ -687,6 +781,7 @@ export function parseB3XlsxBuffer(
       eventType,
       paymentDate: row.date,
       netAmount,
+      brokerName,
       reinvested: false,
       status: isProvisioned ? 'PROVISIONED' : 'PAID',
     });
@@ -696,7 +791,7 @@ export function parseB3XlsxBuffer(
 
   return {
     reportType,
-    nextPositions: Array.from(positionMap.values()),
+    nextPositions: positions,
     nextDividends,
     positionsUpdated,
     averagePricesUpdated,

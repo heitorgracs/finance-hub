@@ -1,19 +1,34 @@
 import {
   classifyMonthTransactions,
+  getBillMonth,
   getCofrinhoIncomeYieldItems,
   getCreditCardInvoices,
   getDaysInMonth,
   getMonthlyCofrinhoNetFlow,
+  splitPutAside,
   getMonthlySummary,
   getTagBreakdown,
+  getTransactionEffectiveMonth,
   round2,
   shiftMonth,
   type IncomePart,
 } from './calculations';
-import { todayIso } from './localDate';
+import { createDayFinder, todayIso } from './localDate';
 import { getRecurringShares } from './recurrences';
 import { getOutsideId, type OutsideId } from './outsideIncome';
 import { daysBetween, getBankCashEffect, getCashReconciliation, type ReconciliationPart } from './reconciliation';
+import {
+  createKeeper,
+  createPicker,
+  createSharer,
+  cutAfter,
+  getOrAdd,
+  getTransactionsByAccount,
+  getTransactionsByMonth,
+  groupBy,
+  keepByPick,
+  keepByState,
+} from './stateCache';
 import type { FinanceState, Transaction, TransactionFilterPreset } from './types';
 
 export type FlowKind = 'in' | 'out' | 'save' | 'invest' | 'other';
@@ -111,15 +126,8 @@ export function getFlowLastDay(month: string, today: string = todayIso()): numbe
   return month === today.slice(0, 7) ? Number(today.slice(8, 10)) : getDaysInMonth(month);
 }
 
-function yieldByPurpose(state: FinanceState, month: string, date: string) {
-  let saved = 0;
-  let invested = 0;
-  for (const item of getCofrinhoIncomeYieldItems(state, month, date)) {
-    if (item.purpose === 'SAVINGS') saved += item.amount;
-    else invested += item.amount;
-  }
-  return { saved: round2(saved), invested: round2(invested) };
-}
+const getYield = (state: FinanceState, month: string, date: string): number =>
+  round2(getCofrinhoIncomeYieldItems(state, month, date).reduce((sum, item) => sum + item.amount, 0));
 
 type PartId = Exclude<ReconciliationPart['id'], 'HIDDEN'> | OutsideId;
 
@@ -127,14 +135,12 @@ type PartId = Exclude<ReconciliationPart['id'], 'HIDDEN'> | OutsideId;
 interface Ledger {
   /** By part, and what is neither salary, 13º nor FGTS by its tag. */
   income: Map<string, { label: string; amount: number; ids: string[] }>;
+  /** Yield of the cofrinhos, also inside `saved`. */
   yieldIncome: number;
   tags: Map<string | null, { name: string; amount: number; ids: string[] }>;
   spent: number;
   saved: number;
   invested: number;
-  /** What part of `saved` and `invested` is yield. */
-  yieldSaved: number;
-  yieldInvested: number;
   /** Deposits and withdrawals behind `saved` and `invested`; the yield has none. */
   savedIds: string[];
   investedIds: string[];
@@ -143,25 +149,32 @@ interface Ledger {
   unexplained: number;
 }
 
+const NO_RATES: FinanceState['benchmarks'] = [];
+
 function getLedger(state: FinanceState, month: string, at: number, lastDay: number, today: string): Ledger {
   const isEnd = at === lastDay;
   const date = isEnd ? today : `${month}-${String(at).padStart(2, '0')}`;
-  const view = isEnd
-    ? state
-    : { ...state, transactions: state.transactions.filter((tx) => tx.date <= date) };
+  // Cofrinho balances are only known today, so a past day reads its yield from the full history,
+  // and the rest without any rate: no yield is counted there.
+  const view = isEnd ? state : { ...cutAfter(state, date), benchmarks: NO_RATES };
 
   const summary = getMonthlySummary(view, month, date);
-  // Cofrinho balances are only known today, so a past day reads its yield from the full history.
-  const known = yieldByPurpose(state, month, date);
-  const cut = isEnd ? known : yieldByPurpose(view, month, date);
+  const known = getYield(state, month, date);
+  const cut = isEnd ? known : 0;
   const { parts, unexplained } = getCashReconciliation(view, month, date);
   const cofrinhos = getMonthlyCofrinhoNetFlow(view, month);
+  const { saved, invested } = splitPutAside(summary);
+  const items = classifyMonthTransactions(view, month);
+  const byId = new Map(
+    [...items.map(({ tx }) => tx), ...(getTransactionsByMonth(view).get(month) ?? [])].map((tx) => [tx.id, tx])
+  );
   return {
     income: splitIncome(
       view,
+      byId,
       summary.incomeParts.filter((part) => part.id !== 'COFRINHO_YIELD')
     ),
-    yieldIncome: round2(known.saved + known.invested),
+    yieldIncome: known,
     tags: new Map(
       getTagBreakdown(view, month, 'EXPENSE').rows.map((row) => [
         row.isUntagged ? null : row.tagId,
@@ -169,25 +182,21 @@ function getLedger(state: FinanceState, month: string, at: number, lastDay: numb
       ])
     ),
     spent: summary.despesas,
-    saved: round2(summary.guardado - cut.saved + known.saved),
-    invested: round2(summary.investimentos - cut.invested + known.invested),
-    yieldSaved: known.saved,
-    yieldInvested: known.invested,
-    savedIds: cofrinhos.savingsIds,
-    investedIds: [
-      ...classifyMonthTransactions(view, month).flatMap(({ tx, kind }) =>
-        kind === 'APORTE' || kind === 'RESGATE' ? [tx.id] : []
-      ),
-      ...cofrinhos.investedIds,
-    ],
-    parts: splitParts(view, parts),
+    saved: round2(saved - cut + known),
+    invested,
+    savedIds: [...cofrinhos.savingsIds, ...cofrinhos.investedIds],
+    investedIds: items.flatMap(({ tx, kind }) =>
+      kind === 'APORTE' || kind === 'RESGATE' ? [tx.id] : []
+    ),
+    parts: splitParts(view, byId, parts),
     unexplained,
   };
 }
 
+type TransactionsById = ReadonlyMap<string, Transaction>;
+
 /** Money that is not salary, 13º nor FGTS is named by its tag, not gathered. */
-function splitIncome(state: FinanceState, parts: IncomePart[]): Ledger['income'] {
-  const byId = new Map(state.transactions.map((tx) => [tx.id, tx]));
+function splitIncome(state: FinanceState, byId: TransactionsById, parts: IncomePart[]): Ledger['income'] {
   const tags = new Map(state.tags.map((tag) => [tag.id, tag.name]));
   const income: Ledger['income'] = new Map();
   for (const part of parts) {
@@ -230,12 +239,17 @@ function getReturned(list: Transaction[]): Set<string> {
 }
 
 /** What no report counts comes as one sum; here each kind of it stands alone. */
-function splitParts(state: FinanceState, parts: ReconciliationPart[]): Ledger['parts'] {
-  const byId = new Map(state.transactions.map((tx) => [tx.id, tx]));
+function splitParts(state: FinanceState, byId: TransactionsById, parts: ReconciliationPart[]): Ledger['parts'] {
+  const cards = getCardIds(state);
   const split: Ledger['parts'] = new Map();
   for (const part of parts) {
     if (part.id !== 'HIDDEN') {
-      split.set(part.id, { label: part.label, amount: part.amount, ids: part.transactionIds });
+      // The purchases have their own place; here only the payments are listed
+      const ids =
+        part.id === 'CARD_TIMING'
+          ? part.transactionIds.filter((id) => !cards.has(byId.get(id)!.accountId))
+          : part.transactionIds;
+      split.set(part.id, { label: part.label, amount: part.amount, ids });
       continue;
     }
     const returned = getReturned(part.transactionIds.map((id) => byId.get(id)!));
@@ -268,8 +282,6 @@ function addLedgers(list: Ledger[]): Ledger {
     spent: sum((l) => l.spent),
     saved: sum((l) => l.saved),
     invested: sum((l) => l.invested),
-    yieldSaved: sum((l) => l.yieldSaved),
-    yieldInvested: sum((l) => l.yieldInvested),
     savedIds: list.flatMap((l) => l.savedIds),
     investedIds: list.flatMap((l) => l.investedIds),
     parts: merge(list.map((l) => l.parts)),
@@ -294,6 +306,7 @@ export function getMoneyFlow(
     applyCard(state, ledger, from, dayOf(month, at), today),
     applyCard(state, { ...ledger, tags: whole }, from, dayOf(month, lastDay), today).tags,
     { from: month, month, day: at, lastDay, daysInMonth: getDaysInMonth(month) },
+    [month],
     today
   );
 }
@@ -322,11 +335,13 @@ export function getMoneyFlowForRange(
     return getLedger(state, month, lastDay, lastDay, today);
   });
   const last = getFlowLastDay(upTo, today);
+  const count = Math.max(1, months.indexOf(upTo) + 1);
   return buildFlow(
     state,
-    applyCard(state, addLedgers(ledgers.slice(0, Math.max(1, months.indexOf(upTo) + 1))), `${from}-01`, dayOf(upTo, last), today),
+    applyCard(state, addLedgers(ledgers.slice(0, count)), `${from}-01`, dayOf(upTo, last), today),
     applyCard(state, addLedgers(ledgers), `${from}-01`, dayOf(to, getFlowLastDay(to, today)), today).tags,
     { from, month: upTo, day: last, lastDay: last, daysInMonth: getDaysInMonth(upTo) },
+    months.slice(0, count),
     today
   );
 }
@@ -335,6 +350,8 @@ const dayOf = (month: string, day: number) => `${month}-${String(day).padStart(2
 
 interface CardPurchase {
   id: string;
+  /** Where its spending counts. */
+  month: string;
   date: string;
   dueDate: string;
   /** Null while its bill is not settled. */
@@ -344,54 +361,146 @@ interface CardPurchase {
   tagIds: string[];
 }
 
-const purchasesOf = new WeakMap<FinanceState, { today: string; transactions: unknown; accounts: unknown; list: CardPurchase[] }>();
+const keepCardIds = createKeeper<ReadonlySet<string>>();
+const getCardIds = (state: FinanceState): ReadonlySet<string> =>
+  keepCardIds(state.accounts, [], () => new Set(state.accounts.filter((a) => a.type === 'CREDIT_CARD').map((a) => a.id)));
 
-/** Every purchase and refund on the cards that counts as spending, with the day it was paid. */
-function getCardPurchases(state: FinanceState, today: string): CardPurchase[] {
-  const known = purchasesOf.get(state);
-  if (known?.today === today && known.transactions === state.transactions && known.accounts === state.accounts) {
-    return known.list;
-  }
-  const cards = new Set(state.accounts.filter((a) => a.type === 'CREDIT_CARD').map((a) => a.id));
-  const tags = new Set(state.tags.map((tag) => tag.id));
-  // The bank may take the money a day or two before the card confirms it
-  const payments = state.transactions.filter((tx) => !cards.has(tx.accountId) && tx.type !== 'INCOME' && tx.isInternalTransfer);
-  const credits = state.transactions.filter((tx) => cards.has(tx.accountId) && tx.type === 'INCOME');
-  const leftBank = (accountId: string, day: string) => {
-    const amounts = credits.filter((tx) => tx.accountId === accountId && tx.date === day).map((tx) => tx.amount);
-    return (
-      payments
-        .filter((tx) => daysBetween(tx.date, day) <= 2 && amounts.some((amount) => Math.abs(amount - tx.amount) <= 0.05))
-        .sort((a, b) => daysBetween(a.date, day) - daysBetween(b.date, day))[0]?.date ?? day
-    );
-  };
-  const billOf = new Map<string, { dueDate: string; paidOn: string | null }>();
-  for (const group of getCreditCardInvoices(state, today.slice(0, 7), today)) {
-    for (const bill of group.allBills) {
-      const paidOn = bill.paidOn ? leftBank(group.account.id, bill.paidOn) : null;
-      for (const tx of bill.transactions) billOf.set(tx.id, { dueDate: bill.dueDate, paidOn });
+const keepCardMonths = createKeeper<ReadonlySet<string>>();
+/** Months, in the reports, of what was bought on the cards in a month. */
+const getCardMonths = (state: FinanceState, month: string): ReadonlySet<string> => {
+  const list = getTransactionsByMonth(state).get(month) ?? [];
+  const cards = getCardIds(state);
+  const mode = state.preferences.creditCardReferenceMode;
+  return keepCardMonths(
+    list,
+    [cards, mode],
+    () => new Set(list.filter((tx) => cards.has(tx.accountId)).map((tx) => getTransactionEffectiveMonth(tx, mode)))
+  );
+};
+
+/** When each bill is due and the day the money left for it, by card and month. */
+type BillDays = ReadonlyMap<string, { dueDate: string; paidOn: string | null }>;
+
+interface CardBills {
+  days: BillDays;
+  /** Months, in the reports, of the purchases whose bill was paid in each month. */
+  paidIn: Map<string, Set<string>>;
+}
+
+const billKey = (accountId: string, month: string) => `${accountId}|${month}`;
+const shareBillDays = createSharer<BillDays>(
+  (a, b) =>
+    a.size === b.size &&
+    [...a].every(([key, days]) => days.dueDate === b.get(key)?.dueDate && days.paidOn === b.get(key)?.paidOn)
+);
+const billsByDay = keepByState(
+  (_state: FinanceState) => new Map<string, CardBills>(),
+  (state) => [state.accounts, state.preferences.creditCardReferenceMode]
+);
+
+const getCardBills = (state: FinanceState, today: string): CardBills =>
+  getOrAdd(billsByDay(state), today, () => {
+    const days = new Map<string, { dueDate: string; paidOn: string | null }>();
+    const paidIn: CardBills['paidIn'] = new Map();
+    const findPayments = getPaymentFinder(state);
+    for (const { account, allBills } of getCreditCardInvoices(state, today.slice(0, 7), today)) {
+      const credits = groupBy(
+        (getTransactionsByAccount(state).get(account.id) ?? []).filter((tx) => tx.type === 'INCOME'),
+        (tx) => tx.date
+      );
+      // The bank may take the money a day or two before the card confirms it
+      const leftBank = (day: string) => {
+        const amounts = (credits.get(day) ?? []).map((tx) => tx.amount);
+        return (
+          findPayments(day)
+            .filter((tx) => amounts.some((amount) => Math.abs(amount - tx.amount) <= 0.05))
+            .sort((a, b) => daysBetween(a.date, day) - daysBetween(b.date, day))[0]?.date ?? day
+        );
+      };
+      for (const bill of allBills) {
+        const paidOn = bill.paidOn ? leftBank(bill.paidOn) : null;
+        days.set(billKey(account.id, bill.month), { dueDate: bill.dueDate, paidOn });
+        if (!paidOn) continue;
+        const months = getOrAdd(paidIn, paidOn.slice(0, 7), () => new Set());
+        for (const tx of bill.transactions) {
+          months.add(getTransactionEffectiveMonth(tx, state.preferences.creditCardReferenceMode));
+        }
+      }
     }
-  }
-  const months = new Set(state.transactions.filter((tx) => cards.has(tx.accountId)).map((tx) => tx.date.slice(0, 7)));
-  const list = [...months].sort().flatMap((month) =>
-    classifyMonthTransactions(state, month).flatMap(({ tx, kind, amount, tagIds }): CardPurchase[] => {
-      if (!cards.has(tx.accountId) || (kind !== 'EXPENSE' && kind !== 'REFUND')) return [];
-      const bill = billOf.get(tx.id);
-      const paidOn = bill?.paidOn ?? null;
+    return { days: shareBillDays(days), paidIn };
+  });
+
+const pickPayments = createPicker(
+  (_state: FinanceState, cards: ReadonlySet<string>) => (tx) =>
+    tx.isInternalTransfer && tx.type !== 'INCOME' && !cards.has(tx.accountId)
+);
+
+/** Money that left the accounts and is not spending, by its day. */
+const getPaymentFinder = keepByPick(
+  (state: FinanceState) => pickPayments(state, getCardIds(state)),
+  (payments) => createDayFinder(payments, 2),
+  (state) => [state.accounts]
+);
+
+const keepPurchases = createKeeper<CardPurchase[]>();
+
+/** The purchases and refunds on the cards that count as spending in a month, with the day each was paid. */
+function getCardPurchases(state: FinanceState, month: string, today: string): CardPurchase[] {
+  const { days } = getCardBills(state, today);
+  const items = classifyMonthTransactions(state, month);
+  return keepPurchases(items, [days, state.accounts, state.tags], () => {
+    const cards = new Map(state.accounts.filter((a) => a.type === 'CREDIT_CARD').map((a) => [a.id, a]));
+    const tags = new Set(state.tags.map((tag) => tag.id));
+    return items.flatMap(({ tx, kind, amount, tagIds }): CardPurchase[] => {
+      const card = cards.get(tx.accountId);
+      if (!card || (kind !== 'EXPENSE' && kind !== 'REFUND')) return [];
+      const { dueDate, paidOn } = days.get(billKey(card.id, getBillMonth(tx, card)))!;
       return [
         {
           id: tx.id,
+          month,
           date: tx.date,
-          dueDate: bill?.dueDate ?? '',
+          dueDate,
           paidOn: paidOn && paidOn < tx.date ? tx.date : paidOn,
           amount: kind === 'REFUND' ? -amount : amount,
           tagIds: tagIds.filter((id) => tags.has(id)),
         },
       ];
-    })
-  );
-  purchasesOf.set(state, { today, transactions: state.transactions, accounts: state.accounts, list });
-  return list;
+    });
+  });
+}
+
+/** Purchases of the days from `start` to `end` still to be paid, and older ones paid in them. */
+function findCarried(state: FinanceState, start: string, end: string, today: string) {
+  // The spending of the open month already counts its installments that have a date ahead
+  const booked = end === today ? `${end.slice(0, 7)}-31` : end;
+  const { paidIn } = getCardBills(state, today);
+  const months = new Set<string>();
+  for (const month of listMonths(start.slice(0, 7), booked.slice(0, 7))) {
+    getCardMonths(state, month).forEach((bought) => months.add(bought));
+    paidIn.get(month)?.forEach((paid) => months.add(paid));
+  }
+  const all = [...months]
+    .filter((month) => getCardMonths(state, month).size > 0)
+    .sort()
+    .flatMap((month) => getCardPurchases(state, month, today));
+  const isPaid = (p: CardPurchase) => p.paidOn !== null && p.paidOn <= end;
+  const laterList = all.filter((p) => p.date >= start && p.date <= booked && !isPaid(p));
+  const earlierList = all.filter((p) => p.date < start && isPaid(p) && p.paidOn! >= start);
+  return { laterList, earlierList, later: sumPurchases(laterList), earlier: sumPurchases(earlierList) };
+}
+
+const sumPurchases = (list: CardPurchase[]) => round2(list.reduce((total, p) => total + p.amount, 0));
+
+/** Only how much the card moves out of, and into, some days. */
+export function getCardTiming(
+  state: FinanceState,
+  start: string,
+  end: string,
+  today: string = todayIso()
+): Pick<CardCarry, 'later' | 'earlier'> {
+  const { later, earlier } = findCarried(state, start, end, today);
+  return { later, earlier };
 }
 
 interface Carry extends CardCarry {
@@ -402,13 +511,7 @@ interface Carry extends CardCarry {
 
 /** What the card moves out of, and into, the days from `start` to `end`. */
 export function getCardCarry(state: FinanceState, start: string, end: string, today: string = todayIso()): Carry {
-  const all = getCardPurchases(state, today);
-  const isPaid = (p: CardPurchase) => p.paidOn !== null && p.paidOn <= end;
-  // The spending of the open month already counts its installments that have a date ahead
-  const booked = end === today ? `${end.slice(0, 7)}-31` : end;
-  const laterList = all.filter((p) => p.date >= start && p.date <= booked && !isPaid(p));
-  const earlierList = all.filter((p) => p.date < start && isPaid(p) && p.paidOn! >= start);
-  const sum = (list: CardPurchase[]) => round2(list.reduce((total, p) => total + p.amount, 0));
+  const { laterList, earlierList, later, earlier } = findCarried(state, start, end, today);
 
   const byTag: Carry['byTag'] = new Map();
   for (const [key, list] of [['later', laterList], ['earlier', earlierList]] as const) {
@@ -421,12 +524,12 @@ export function getCardCarry(state: FinanceState, start: string, end: string, to
     }
   }
   return {
-    later: sum(laterList),
+    later,
     bills: [...new Set(laterList.map((p) => p.dueDate))].sort().map((dueDate) => {
       const list = laterList.filter((p) => p.dueDate === dueDate);
-      return { dueDate, paidOn: list[0].paidOn, amount: sum(list), transactionIds: list.map((p) => p.id) };
+      return { dueDate, paidOn: list[0].paidOn, amount: sumPurchases(list), transactionIds: list.map((p) => p.id) };
     }),
-    earlier: sum(earlierList),
+    earlier,
     earlierMonths: [...new Set(earlierList.map((p) => p.date.slice(0, 7)))].sort(),
     earlierPaidOn: earlierList.map((p) => p.paidOn!).sort().at(-1) ?? '',
     laterList,
@@ -440,7 +543,9 @@ function settleCents(tags: Ledger['tags'], before: Ledger['tags'], spent: number
   const rows = [...tags];
   const extra = round2(rows.reduce((sum, [, row]) => sum + row.amount, 0) - spent);
   if (extra === 0 || Math.abs(extra) > 0.05) return;
-  const isShared = (id: string) => [...before.values()].filter((row) => row.ids.includes(id)).length > 1;
+  const uses = new Map<string, number>();
+  for (const row of before.values()) for (const id of new Set(row.ids)) uses.set(id, (uses.get(id) ?? 0) + 1);
+  const isShared = (id: string) => (uses.get(id) ?? 0) > 1;
   const shared = rows.filter(([id, row]) => [...row.ids, ...(before.get(id)?.ids ?? [])].some(isShared)).sort(([, a], [, b]) => b.amount - a.amount)[0];
   if (shared) tags.set(shared[0], { ...shared[1], amount: round2(shared[1].amount - extra) });
 }
@@ -468,15 +573,13 @@ function applyCard(state: FinanceState, ledger: Ledger, start: string, end: stri
   // Payments and purchases now meet in the same month; what remains has no match in the data
   const parts = new Map(ledger.parts);
   const timing = parts.get('CARD_TIMING');
-  const cards = new Set(state.accounts.filter((a) => a.type === 'CREDIT_CARD').map((a) => a.id));
-  const onCard = new Set(state.transactions.filter((tx) => cards.has(tx.accountId)).map((tx) => tx.id));
   const unmatched = round2((timing?.amount ?? 0) + carry.later - carry.earlier);
   if (Math.abs(unmatched) < 0.005) parts.delete('CARD_TIMING');
   else {
     parts.set('CARD_TIMING', {
       label: timing?.label ?? '',
       amount: unmatched,
-      ids: (timing?.ids ?? []).filter((id) => !onCard.has(id)),
+      ids: timing?.ids ?? [],
     });
   }
   return { ...ledger, tags, parts, carry };
@@ -488,6 +591,7 @@ function buildFlow(
   ledger: CashLedger,
   whole: Ledger['tags'],
   period: Pick<MoneyFlow, 'from' | 'month' | 'day' | 'lastDay' | 'daysInMonth'>,
+  months: string[],
   today: string
 ): MoneyFlow {
   const { spent, saved, invested, yieldIncome, carry } = ledger;
@@ -597,9 +701,9 @@ function buildFlow(
     label: saved < 0 ? 'Retirado do guardado' : 'Guardado',
     shortLabel: saved < 0 ? 'Retirado' : 'Guardado',
     amount: Math.abs(saved),
-    note: 'Depósitos menos retiradas dos cofrinhos de guardar, com o rendimento.',
+    note: 'Depósitos menos retiradas dos seus cofrinhos, com o rendimento.',
     transactionIds: [],
-    filter: moves(saved < 0 ? 'Retirado do guardado' : 'Guardado', ledger.savedIds, 'SAVED', ledger.yieldSaved),
+    filter: moves(saved < 0 ? 'Retirado do guardado' : 'Guardado', ledger.savedIds, 'SAVED', ledger.yieldIncome),
   });
   add({
     id: 'invest',
@@ -608,9 +712,9 @@ function buildFlow(
     label: invested < 0 ? 'Resgate de investimentos' : 'Investido',
     shortLabel: invested < 0 ? 'Resgate' : 'Investido',
     amount: Math.abs(invested),
-    note: 'Compras menos resgates, com os cofrinhos de investimento e o rendimento deles.',
+    note: 'Compras menos resgates de ações, fundos, Tesouro, CDB e dólar. Cofrinho conta como Guardado.',
     transactionIds: [],
-    filter: moves(invested < 0 ? 'Resgate de investimentos' : 'Investido', ledger.investedIds, 'INVESTED', ledger.yieldInvested),
+    filter: moves(invested < 0 ? 'Resgate de investimentos' : 'Investido', ledger.investedIds, 'INVESTED', 0),
   });
 
   for (const [id, part] of ledger.parts) {
@@ -653,7 +757,7 @@ function buildFlow(
   return {
     ...period,
     nodes,
-    groups: getGroups(nodes, getRecurringShares(state, today), getPaidShares(state), only),
+    groups: getGroups(nodes, getRecurringShares(state, [...months, ...carry.earlierList.map((p) => p.month)], today), getPaidShares(state, months, carry.earlierList), only),
     card: {
       later: carry.later,
       bills: carry.bills,
@@ -685,8 +789,8 @@ function buildFlow(
       ...[...ledger.income].map(([id, part]) => [`in-${id}`, part.amount] as const),
       ...[...ledger.tags].map(([id, row]) => [`${TAG}${id}`, row.amount] as const),
       [CARD_NODE, carry.later],
-      ['save', round2(saved - ledger.yieldSaved)],
-      ['invest', round2(invested - ledger.yieldInvested)],
+      ['save', round2(saved - ledger.yieldIncome)],
+      ['invest', invested],
       ...[...ledger.parts].map(([id, part]) => [`x-${id}`, part.amount] as const),
       ['x-UNEXPLAINED', ledger.unexplained],
     ]),
@@ -709,24 +813,22 @@ const getMethod = (tx: Transaction, cards: ReadonlySet<string>): MethodId =>
   cards.has(tx.accountId) || tx.tagIds.includes(CARD_BILL_TAG) ? 'g-CREDIT' : 'g-CASH';
 
 type PaidShares = ReadonlyMap<string, { method: MethodId; amount: number }>;
-const paidOf = new WeakMap<Transaction[], { accounts: unknown; tags: unknown; shares: PaidShares }>();
-
-/** How each expense was paid, and what it takes from each of its tags; a refund is below zero. */
-function getPaidShares(state: FinanceState): PaidShares {
-  const known = paidOf.get(state.transactions);
-  if (known && known.accounts === state.accounts && known.tags === state.tags) return known.shares;
-  const cards = new Set(state.accounts.filter((a) => a.type === 'CREDIT_CARD').map((a) => a.id));
+/** How each expense of the months, or of a bill paid in them, was paid, and what it takes from each of its tags; a refund is below zero. */
+function getPaidShares(state: FinanceState, months: string[], earlier: CardPurchase[]): PaidShares {
+  const cards = getCardIds(state);
   const tags = new Set(state.tags.map((tag) => tag.id));
-  const shares: PaidShares = new Map(
-    [...new Set(state.transactions.map((tx) => tx.date.slice(0, 7)))].flatMap((month) =>
-      classifyMonthTransactions(state, month).flatMap(({ tx, kind, amount, tagIds }) => {
-        if (kind !== 'EXPENSE' && kind !== 'REFUND') return [];
-        const parts = Math.max(1, tagIds.filter((id) => tags.has(id)).length);
-        return [[tx.id, { method: getMethod(tx, cards), amount: (kind === 'REFUND' ? -amount : amount) / parts }] as const];
-      })
-    )
+  const shares = new Map(
+    earlier.map((p) => [p.id, { method: 'g-CREDIT' as MethodId, amount: p.amount / Math.max(1, p.tagIds.length) }])
   );
-  paidOf.set(state.transactions, { accounts: state.accounts, tags: state.tags, shares });
+  for (const month of months) {
+    // A month with bills and no date in it has nothing paid
+    if (!getTransactionsByMonth(state).has(month)) continue;
+    for (const { tx, kind, amount, tagIds } of classifyMonthTransactions(state, month)) {
+      if (kind !== 'EXPENSE' && kind !== 'REFUND') continue;
+      const parts = Math.max(1, tagIds.filter((id) => tags.has(id)).length);
+      shares.set(tx.id, { method: getMethod(tx, cards), amount: (kind === 'REFUND' ? -amount : amount) / parts });
+    }
+  }
   return shares;
 }
 
@@ -835,7 +937,7 @@ function getGroups(
       'g-RECURRING',
       'to',
       'Recorrente',
-      'O que você confirmou em Recorrência.',
+      'O que você confirmou em Contas fixas.',
       spending.map(({ node, fixed }) => ({ node, amount: fixed, ids: node.transactionIds.filter((id) => recurring.has(id)) })),
       'RHYTHM'
     ),

@@ -15,7 +15,7 @@ export function isDemoSession(): boolean {
 /** Reloads, so that no real data is left in memory on either side. */
 export function openDemo(): void {
   window.sessionStorage.setItem(FLAG, '1');
-  window.location.hash = '#/home';
+  window.location.hash = '#/path';
   window.location.reload();
 }
 

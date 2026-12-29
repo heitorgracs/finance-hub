@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ChevronDown } from 'lucide-react';
 import { BillPurchases } from '../components/accounts/BillPurchases';
+import { PurchaseTrial } from '../components/accounts/PurchaseTrial';
 import { BillTimeline } from '../components/accounts/BillTimeline';
 import { Story, type StoryFigure } from '../components/accounts/Story';
 import { useInfoTip } from '../components/accounts/useInfoTip';
@@ -23,7 +24,7 @@ import {
 import type { FinancialAccount } from '../domain/types';
 import { useFinance } from '../store/FinanceContext';
 import { formatCardDays } from '../utils/billStatus';
-import { cn, formatBRL, formatDateBR, formatPercent, formatSyncTimestampBR } from '../utils/format';
+import { cn, formatBRL, formatDateBR, formatPercent, formatSyncTimestampBR, shiftMonth } from '../utils/format';
 
 const labelOf = (card: FinancialAccount) =>
   resolveInstitutionDisplay(card.institutionName, card.name, card.type, card.accentColor).accountLabel;
@@ -39,6 +40,8 @@ export function InvoicesPage() {
   const months = useMemo(() => getBillTimeline(groups, today), [groups, today]);
   const story = useMemo(() => getBillsStory(groups, today, labelOf), [groups, today]);
 
+  /** A purchase that does not exist, to see its weight. */
+  const [trying, setTrying] = useState({ price: 0, count: 10 });
   const [picked, setPicked] = useState<string | null>(null);
   const [openBills, setOpenBills] = useState<ReadonlySet<string>>(new Set());
   const [withIgnored, setWithIgnored] = useState<ReadonlySet<string>>(new Set());
@@ -119,7 +122,7 @@ export function InvoicesPage() {
       >
         <button
           type="button"
-          className="flex min-h-16 min-w-0 items-center gap-3 rounded-[8px] pr-3 text-left"
+          className="flex min-h-[52px] min-w-0 items-center gap-3 rounded-[8px] pr-3 text-left"
           {...action(
             <TipContent
               masked={masked}
@@ -160,7 +163,7 @@ export function InvoicesPage() {
           aria-expanded={isOpen}
           aria-label={`Compras da fatura de ${getMonthName(bill.month)}, ${labelOf(card)}: ${formatBRL(getBillAmount(bill), { masked })}`}
           onClick={() => flip(setOpenBills, bill.id)}
-          className="group flex min-h-16 min-w-0 items-center justify-end gap-3 rounded-[8px] text-right transition-colors hover:bg-[var(--bg-subtle)] sm:pl-3"
+          className="group flex min-h-[52px] min-w-0 items-center justify-end gap-3 rounded-[8px] text-right transition-colors hover:bg-[var(--bg-subtle)] sm:pl-3"
           {...bind(
             <TipContent
               masked={masked}
@@ -258,7 +261,7 @@ export function InvoicesPage() {
                         ? 'As compras contam no mês da fatura'
                         : 'As compras contam no mês em que foram feitas'
                     }
-                    note="Vale para o Início e o Orçamento."
+                    note="Vale para Mês e Limites."
                     action="Clique para mudar em Configurações."
                   />,
                   () => setActiveRoute('settings')
@@ -272,16 +275,19 @@ export function InvoicesPage() {
       />
 
       {months.length > 0 && (
-        <div className="mt-9">
+        <div className="mt-6">
           <BillTimeline
             months={months}
             selected={month?.month ?? null}
             onSelect={selectMonth}
             labelOf={labelOf}
+            trying={{ amount: trying.price / trying.count, from: shiftMonth(month?.month ?? today.slice(0, 7), month?.kind === 'due' ? 1 : 0), count: trying.count }}
             masked={masked}
           />
         </div>
       )}
+
+      {months.length > 0 && <PurchaseTrial price={trying.price} count={trying.count} today={today} onChange={(price, count) => setTrying({ price, count })} />}
 
       {month && (
         <div className="mt-6" data-ledger data-ref="FAT-05">

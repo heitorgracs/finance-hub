@@ -1074,7 +1074,6 @@ const DEFAULT_PREFERENCES: UserPreferences = {
   userName: 'Ana',
   referenceMonthlyIncome: 14500,
   budgetMode: 'PERCENT',
-  financialMonthStartDay: 1,
   creditCardReferenceMode: 'purchase_month',
   autoClassifyOnSync: true,
 };

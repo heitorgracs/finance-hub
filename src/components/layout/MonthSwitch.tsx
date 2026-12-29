@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { getMonthTimeline } from '../../domain/timeline';
+import { useLater } from '../../hooks/useLater';
 import { useFinance } from '../../store/FinanceContext';
 import { cn } from '../../utils/format';
 import { useHoverTip } from '../ui/HoverTip';
@@ -14,11 +15,11 @@ const ARROW =
   'inline-flex h-10 w-9 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] disabled:opacity-30';
 const PANEL_WIDTH = 440;
 /** The screens that tell the story of a month. */
-const WITH_MONTH: readonly RouteId[] = ['home', 'budget', 'transactions', 'investments', 'yields', 'tags'];
+const WITH_MONTH: readonly RouteId[] = ['home', 'days', 'budget', 'bills', 'transactions', 'investments', 'yields', 'tags'];
 
 /** The month of the whole app, always at hand in the top menu. */
 export function MonthSwitch() {
-  const { state, selectedMonth, periodStart, setPeriod, activeRoute } = useFinance();
+  const { state, selectedMonth, availableMonths, periodStart, setPeriod, activeRoute } = useFinance();
   const { hide } = useHoverTip();
   const reduced = useReducedMotion();
   const [open, setOpen] = useState(false);
@@ -28,8 +29,14 @@ export function MonthSwitch() {
   const trigger = useRef<HTMLButtonElement>(null);
   const shown = WITH_MONTH.includes(activeRoute);
   const ranges = activeRoute === 'home';
-  const months = useMemo(() => getMonthTimeline(state, selectedMonth), [state, selectedMonth]);
-  const at = months.findIndex((m) => m.month === selectedMonth);
+  const ready = useLater(state, () => getMonthTimeline(state, selectedMonth), [selectedMonth]);
+  /** The amounts are only needed by the panel; until they arrive, the arrows go by the months alone. */
+  const months = useMemo(() => ready ?? (open ? getMonthTimeline(state, selectedMonth) : null), [open, ready, state, selectedMonth]);
+  const names = useMemo(() => {
+    const list = months?.map((m) => m.month);
+    return list?.includes(selectedMonth) ? list : availableMonths;
+  }, [months, availableMonths, selectedMonth]);
+  const at = names.indexOf(selectedMonth);
 
   useEffect(() => setOpen(false), [activeRoute]);
 
@@ -60,7 +67,7 @@ export function MonthSwitch() {
   }, [open]);
 
   const go = (step: number) => {
-    const month = months[at + step]?.month;
+    const month = names[at + step];
     if (month) setPeriod(month, month);
   };
   const label = formatPeriod(ranges ? (periodStart ?? selectedMonth) : selectedMonth, selectedMonth);
@@ -105,7 +112,7 @@ export function MonthSwitch() {
               type="button"
               data-ref="GER-12.c"
               aria-label="Próximo mês"
-              disabled={at >= months.length - 1}
+              disabled={at >= names.length - 1}
               onClick={() => go(1)}
               className={ARROW}
             >
@@ -116,7 +123,7 @@ export function MonthSwitch() {
       </AnimatePresence>
       {createPortal(
         <AnimatePresence>
-          {open && shown && (
+          {open && shown && months && (
             <motion.div
               ref={panel}
               data-ref="GER-12.d"

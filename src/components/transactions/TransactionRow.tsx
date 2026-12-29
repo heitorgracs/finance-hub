@@ -11,10 +11,10 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react';
+import { replacePrimaryTag } from '../../domain/replacePrimaryTag';
 import type { TransactionPatch } from '../../data/provider';
 import { getCoverOwner, isCardRefund, isInvestmentAporte, round2, type CoverSuggestion } from '../../domain/calculations';
 import { getTagsFor, getTransactionDirection } from '../../domain/classification';
-import { getTransactionOrigin } from '../../domain/stories/transactionOrigin';
 
 import type { BudgetBucket, ReserveUse, Transaction, TransactionReviewReason } from '../../domain/types';
 import { getReserveUsePatch, useFinance } from '../../store/FinanceContext';
@@ -24,8 +24,7 @@ import { DropdownMenu } from '../ui/DataTableControls';
 import { Checkbox } from '../ui/Checkbox';
 import { TipContent } from '../ui/HoverTip';
 import { InlineSelect } from '../ui/InlineSelect';
-import { InstitutionBadge, resolveInstitutionDisplay } from '../ui/InstitutionBadge';
-import { TransactionHistory } from './TransactionHistory';
+import { resolveInstitutionDisplay } from '../ui/InstitutionBadge';
 
 const REVIEW_REASON_LABELS: Record<TransactionReviewReason, string> = {
   OWNER_TRANSFER_UNPAIRED: 'Pix no seu nome sem a outra ponta',
@@ -37,10 +36,7 @@ const THIRTEENTH_TAG_ID = 'tag-decimo-terceiro';
 /** A select that reads as plain text until the pointer or the keyboard reaches it. */
 const QUIET_SELECT =
   '-ml-2 w-[calc(100%+8px)] border-transparent bg-transparent hover:border-[var(--border-default)] hover:bg-[var(--bg-canvas)] aria-expanded:border-[var(--border-strong)] ' +
-  '[&>span>span:first-child:not(:last-child)]:hidden [&>svg]:hidden md:[&>svg]:block md:[&>svg]:opacity-0 md:group-hover:[&>svg]:opacity-60 [&:is(:hover,:focus-visible,[aria-expanded=true])>svg]:!opacity-100';
-
-export const ROW_GRID =
-  'max-md:grid max-md:grid-cols-[28px_minmax(0,1fr)_minmax(0,1fr)_96px_32px] max-md:items-center max-md:gap-x-2';
+  '[&>span>span:first-child:not(:last-child)]:hidden [&>svg]:block [&>svg]:opacity-0 group-hover:[&>svg]:opacity-60 [&:is(:hover,:focus-visible,[aria-expanded=true])>svg]:!opacity-100';
 
 function useReviewActions() {
   const { state, updateTransaction, pushToast } = useFinance();
@@ -81,6 +77,8 @@ function useReviewActions() {
 export interface TransactionRowProps {
   tx: Transaction;
   bucketMap: Map<string, BudgetBucket>;
+  /** False when the row already sits under its account. */
+  showAccount: boolean;
   /** False when the row already sits under its day. */
   showDate: boolean;
   /** Someone else's money that may have paid part of it. */
@@ -90,6 +88,9 @@ export interface TransactionRowProps {
   /** What someone else paid of it, already confirmed. */
   covered: number;
   selected: boolean;
+  /** Shown in the panel beside the table. */
+  open: boolean;
+  onOpen: () => void;
   onToggleSelected: () => void;
   onEdit: () => void;
   onSplit: () => void;
@@ -98,11 +99,14 @@ export interface TransactionRowProps {
 export function TransactionRow({
   tx,
   bucketMap,
+  showAccount,
   showDate,
   coverSuggestion,
   reservedFor,
   covered,
   selected,
+  open,
+  onOpen,
   onToggleSelected,
   onEdit,
   onSplit,
@@ -115,10 +119,9 @@ export function TransactionRow({
     toggleInternalTransfer,
     toggleHiddenFromReports,
     pushToast,
-    backendStatus,
     newTransactionIds,
   } = useFinance();
-  const { bind, info, action } = useInfoTip();
+  const { action } = useInfoTip();
   const getReviewActions = useReviewActions();
 
   const account = state.accounts.find((a) => a.id === tx.accountId);
@@ -167,7 +170,6 @@ export function TransactionRow({
   };
 
   const facts = [
-    showDate && formatDateBR(tx.date),
     tx.installment && `Parcela ${tx.installment.current} de ${tx.installment.total}`,
     reservedFor && tx.reserveUse
       ? reserveUses[tx.reserveUse].fact
@@ -177,7 +179,7 @@ export function TransactionRow({
     tx.cashFlowCategory === 'RESGATE' && 'Resgate',
     tx.splitParentId && 'Dividida',
     covered > 0 &&
-      `Sua parte: ${formatBRL(round2(tx.amount - covered), { masked })}. ${getCoverOwner(state, tx.coveredBy!)} pagou ${formatBRL(covered, { masked })}`,
+      `Sua parte: ${formatBRL(round2(tx.amount - covered), { decimals: 2, masked })}. ${getCoverOwner(state, tx.coveredBy!)} pagou ${formatBRL(covered, { decimals: 2, masked })}`,
   ].filter(Boolean);
 
   return (
@@ -186,46 +188,24 @@ export function TransactionRow({
       data-tx-id={tx.id}
       className={cn(
         'group text-sm transition-colors hover:bg-[var(--bg-subtle)]',
-        ROW_GRID,
-        'max-md:border-b max-md:border-[var(--border-subtle)] max-md:py-2.5',
-        selected && 'bg-[var(--accent-soft)]'
+        (selected || open) && 'bg-[var(--bg-elevated)]'
       )}
     >
-      <td className="max-md:col-start-1 max-md:row-start-2 max-md:justify-self-center md:rounded-l-[8px] md:pl-2">
+      <td className="rounded-l-[8px] pl-2">
         <Checkbox
           checked={selected}
           onChange={onToggleSelected}
           ariaLabel={`Selecionar ${tx.description}`}
           className={cn(
-            'flex transition-opacity max-md:opacity-70',
-            !selected && 'md:opacity-0 md:focus-visible:opacity-100 md:group-hover:opacity-100'
+            'flex transition-opacity',
+            !selected && 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100'
           )}
         />
       </td>
 
-      <td className="max-md:col-start-1 max-md:row-start-1 md:py-2">
-        <span
-          className={cn('flex w-fit', isMuted && 'opacity-60')}
-          {...bind(
-            <TipContent
-              title={place.accountLabel}
-              facts={[place.institution !== place.accountLabel && place.institution, account?.maskedNumber]}
-            />
-          )}
-        >
-          <InstitutionBadge
-            name={account?.institutionName ?? 'Conta'}
-            accountName={account?.name}
-            accountType={account?.type}
-            color={account?.accentColor}
-            size="xs"
-          />
-          <span className="sr-only">{place.accountLabel}</span>
-        </span>
-      </td>
-
-      <td className="min-w-0 max-md:col-span-2 max-md:col-start-2 max-md:row-start-1 md:py-2 md:pr-4">
+      <td className="min-w-0 py-2 pr-4">
         <div className="flex items-center gap-2.5">
+        {showDate && <span className="w-[60px] shrink-0 text-[13px] tabular-nums text-[var(--text-secondary)]">{formatDateBR(tx.date)}</span>}
         {tx.code && (
           <button
             type="button"
@@ -247,12 +227,9 @@ export function TransactionRow({
             'block min-w-0 max-w-full truncate rounded-[4px] text-left',
             isMuted ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]'
           )}
-          {...info(() => (
-            <>
-              <TipContent title={tx.description} rows={getTransactionOrigin(state, tx)} masked={masked} />
-              {backendStatus.online && <TransactionHistory key={tx.id} tx={tx} masked={masked} />}
-            </>
-          ))}
+          aria-expanded={open}
+          title={tx.description}
+          onClick={onOpen}
         >
           {tx.description}
         </button>
@@ -275,7 +252,7 @@ export function TransactionRow({
                 className="inline-flex max-w-full items-center gap-1 rounded-[4px] text-left text-xs font-medium text-[var(--semantic-warning)] underline decoration-dotted underline-offset-[3px] hover:decoration-solid"
               >
                 <span className="truncate">
-                  {coverSuggestion.owner} pagou {formatBRL(coverSuggestion.amount, { masked })}? Confirmar
+                  {coverSuggestion.owner} pagou {formatBRL(coverSuggestion.amount, { decimals: 2, masked })}? Confirmar
                 </span>
                 <ChevronDown className="h-3 w-3 shrink-0" />
               </button>
@@ -330,35 +307,12 @@ export function TransactionRow({
         )}
       </td>
 
-      <td className="min-w-0 max-md:col-start-2 max-md:row-start-2 md:pr-3">
-        {isIncome ? (
-          <span
-            data-testid="tx-income-meta-badge"
-            title={isRefund ? 'Reduz os gastos do mês; não conta como renda.' : undefined}
-            className="text-xs text-[var(--text-tertiary)]"
-          >
-            {isRefund ? 'Estorno' : 'Entrada'}
-          </span>
-        ) : (
-          <InlineSelect
-            value={tx.bucketId ?? ''}
-            ariaLabel={`Meta de ${tx.description}`}
-            onChange={(val) => updateTransaction(tx.id, { bucketId: val || null })}
-            className={QUIET_SELECT}
-            options={[
-              { value: '', label: 'Sem meta', color: 'var(--border-strong)', muted: true },
-              ...state.buckets.map((b) => ({ value: b.id, label: b.name, color: b.color })),
-            ]}
-          />
-        )}
-      </td>
-
-      <td className="min-w-0 max-md:col-span-3 max-md:col-start-3 max-md:row-start-2 md:pr-3">
+      <td className="min-w-0 pr-3">
         <div className="flex items-center gap-1">
           <InlineSelect
             value={primaryTagId}
             ariaLabel={`Tag de ${tx.description}`}
-            onChange={(val) => updateTransaction(tx.id, { tagIds: val ? [val] : [] })}
+            onChange={(val) => updateTransaction(tx.id, { tagIds: replacePrimaryTag(tx.tagIds, val) })}
             className={cn(QUIET_SELECT, 'min-w-0')}
             options={[
               { value: '', label: 'Sem tag', color: 'var(--border-strong)', muted: true },
@@ -384,9 +338,11 @@ export function TransactionRow({
         </div>
       </td>
 
+      <td className="truncate pr-4 text-[13px] text-[var(--text-secondary)]" title={place.accountLabel}>{showAccount && place.accountLabel}</td>
+
       <td
         className={cn(
-          'whitespace-nowrap text-right tabular-nums max-md:col-start-4 max-md:row-start-1',
+          'whitespace-nowrap text-right tabular-nums',
           isMuted
             ? 'text-[var(--text-tertiary)]'
             : isInvestment
@@ -397,13 +353,13 @@ export function TransactionRow({
         )}
       >
         {masked
-          ? formatBRL(0, { masked })
-          : formatBRL(isIncome || tx.type === 'TRANSFER' ? tx.amount : -tx.amount, {
+          ? formatBRL(0, { decimals: 2, masked })
+          : formatBRL(isIncome || tx.type === 'TRANSFER' ? tx.amount : -tx.amount, { decimals: 2,
               showSign: isIncome,
             })}
       </td>
 
-      <td className="text-right max-md:col-start-5 max-md:row-start-1 md:rounded-r-[8px] md:pr-1">
+      <td className="text-right rounded-r-[8px] pr-1">
         <DropdownMenu
           align="right"
           trigger={

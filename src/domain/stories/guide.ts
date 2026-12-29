@@ -13,8 +13,48 @@ const month: GuideStep = {
   text: 'As setas trocam o mês. O clique no nome abre o ano, com quanto você guardou e investiu em cada mês.',
 };
 
+/** Before there is any data: how to begin. */
+export const WELCOME_GUIDE: GuideStep[] = [
+  { refs: ['GER-15.a'], title: 'Ligar os seus bancos', text: 'A Pluggy é o serviço que lê os bancos para o app. Na primeira vez você pega duas chaves com ela; o botão mostra como. Depois, ele abre a janela para conectar.' },
+  { refs: ['GER-15.b'], title: 'Outros jeitos de começar', text: 'Sem banco, você responde sobre renda, contas e gastos, ou sai no meio e cadastra só as suas contas. A demonstração serve para passear com dados inventados.' },
+  { refs: ['GER-15.c'], title: 'Onde ficam os seus dados', text: 'Passe o mouse em uma fonte para ver o que chega dela ao banco de dados. No quadro, o clique em cada item explica quem abre os arquivos. O app também pergunta ao GitHub se há versão nova, sem enviar nenhum dado seu.' },
+];
+
 /** What each screen explains, in the order a new person would read it. */
 export const GUIDE: Record<RouteId, GuideStep[]> = {
+  path: [
+    { refs: ['CAM-01'], title: 'Quando você chega', text: 'A data muda sozinha com o que você guarda e gasta. Ela é uma conta, não uma promessa.' },
+    { refs: ['CAM-03'], title: 'O caminho até lá', text: 'A linha cheia é o que já aconteceu. O pontilhado é o plano, e o riscado mostra as datas possíveis em meses mais leves ou mais pesados.' },
+    { refs: ['CAM-04'], title: 'O que move a data', text: 'Mude quanto um gasto pode levar e veja quantos meses ele adianta. Só vale depois de levar para o próximo mês.' },
+    { refs: ['CAM-05'], title: 'Um mês comum', text: 'Para onde vai o que entra: contas fixas, dia a dia, investimentos e cada destino.' },
+    { refs: ['CAM-06'], title: 'Todos os destinos', text: 'O primeiro é o principal. Mude a ordem, os valores ou crie outro.' },
+    { refs: ['CAM-07'], title: 'O primeiro destino', text: 'Uma compra, um valor guardado ou uma dívida que acaba antes.' },
+    { refs: ['GER-04.d'], title: 'O que espera você', text: 'O anel fica vermelho quando há algo para resolver e verde quando está tudo em dia. O clique mostra a lista.' },
+  ],
+  closing: [
+    { refs: ['FEC-01'], title: 'O combinado e o feito', text: 'O que você escolheu para o mês, ao lado do que o banco mostra.' },
+    { refs: ['FEC-05'], title: 'Cada limite', text: 'A barra é o que saiu, e o traço é o combinado. O clique abre os lançamentos.' },
+    { refs: ['FEC-08'], title: 'O próximo mês', text: 'Mantenha o mesmo combinado ou mude.' },
+  ],
+  days: [
+    { refs: ['DIA-01'], title: 'Quanto cabe por dia', text: 'O que o dia a dia costuma levar, menos o que já saiu, dividido pelos dias que faltam.' },
+    month,
+    { refs: ['DIA-03'], title: 'Cada dia do mês', text: 'As barras cheias já aconteceram. As riscadas são os dias que faltam: clique em uma para planejar e veja as outras mudarem.' },
+    { refs: ['DIA-04'], title: 'Contas fixas', text: 'Ficam fora das barras. O traço cheio já foi pago; o pontilhado ainda vem.' },
+  ],
+  habits: [
+    { refs: ['HAB-03'], title: 'Onde o dinheiro vai por hábito', text: 'Cada linha mostra um ano de um assunto. O clique abre os dias e os lugares dele.' },
+    { refs: ['HAB-04'], title: 'Os dias da semana', text: 'Em que dias as compras se concentram, nos últimos seis meses.' },
+    { refs: ['HAB-05'], title: 'Lugares', text: 'Com que frequência você volta, há quantos meses seguidos e quanto custa uma compra comum.' },
+    { refs: ['HAB-06'], title: 'Algumas vezes a menos', text: 'Diminua as vezes para ver o que muda no destino. Só vale depois de levar para o próximo mês.' },
+    { refs: ['HAB-08'], title: 'Fora do costume', text: 'Compras bem acima do que você costuma gastar ali, e lugares novos.' },
+  ],
+  bills: [
+    { refs: ['FIX-04'], title: 'O que já tem destino', text: 'Quanto da renda sai antes de qualquer escolha.' },
+    { refs: ['FIX-09'], title: 'Contas que se repetem', text: 'O app sugere o que se repete todo mês. Você confirma e diz se divide a conta com alguém.' },
+    { refs: ['FIX-05'], title: 'Cada conta', text: 'Quanto custa por mês e por ano, e se subiu. Desligar só mostra o efeito: nada é cancelado.' },
+    { refs: ['FIX-03'], title: 'Cadastrar uma conta', text: 'Para o que o app ainda não encontrou sozinho.' },
+  ],
   home: [
     { refs: ['INI-02'], title: 'O mês em uma frase', text: 'Passe o mouse em um valor para ver de onde ele vem. O clique abre os lançamentos que o formam.' },
     month,
@@ -33,8 +73,10 @@ export const GUIDE: Record<RouteId, GuideStep[]> = {
   transactions: [
     { refs: ['TRA-02'], title: 'O resumo da lista', text: 'Soma o que está na tela. Se você filtrar, ele muda junto.' },
     { refs: ['TRA-07'], title: 'Encontrar um lançamento', text: 'Busque por nome, valor ou código, como T12. Os filtros ligados aparecem aqui.' },
-    { refs: ['TRA-08'], title: 'Classificar', text: 'Clique na meta ou na tag de uma linha para mudar. O app lembra da escolha para os próximos iguais.' },
-    { refs: ['TRA-04'], title: 'Contas que se repetem', text: 'Em Recorrência, o app sugere o que se repete todo mês. Você confirma e diz se divide a conta com alguém.' },
+    { refs: ['TRA-20'], title: 'Os dias do mês', text: 'Cada barra é o gasto de um dia. O clique mostra só aquele dia.' },
+    { refs: ['TRA-07.g'], title: 'Olhar de outro jeito', text: 'Junte os lançamentos por dia, tag, lugar ou conta. Cada grupo mostra o total dele.' },
+    { refs: ['TRA-08'], title: 'Classificar', text: 'Clique na tag de uma linha para mudar. O app lembra da escolha para os próximos iguais.' },
+    { refs: ['TRA-08.c'], title: 'Ver tudo de um lançamento', text: 'Clique no nome para abrir a meta, a origem e quantas vezes você já comprou ali.' },
   ],
   accounts: [
     { refs: ['CON-04'], title: 'Onde está o dinheiro', text: 'Cada parte da barra é uma conta ou um cofrinho.' },

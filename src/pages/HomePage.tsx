@@ -1,7 +1,7 @@
-import { ArrowLeftRight, TrendingUp, X } from 'lucide-react';
+import { ArrowLeftRight, TrendingUp } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { DayStrip } from '../components/home/DayStrip';
-import { FLOW_COLORS, FlowFigure, GROUP_COLORS, flowKey, formatShare, getNodeColor, linkKey, newsKey, presenceKey } from '../components/home/FlowFigure';
+import { FLOW_COLORS, FlowFigure, GROUP_COLORS, flowKey, getChangePercent, getNodeColor, linkKey, newsKey, presenceKey } from '../components/home/FlowFigure';
 import { GrowthLine } from '../components/home/GrowthLine';
 import { TipContent, useHoverTip, type Point, type TipRow } from '../components/ui/HoverTip';
 import { Fact, FactRow, Headline, InlineFigure, Lead, PAGE_HEADLINE, Phrases } from '../components/ui/PageHeader';
@@ -13,6 +13,7 @@ import {
   getDailyOutflowsCalendar,
   getMonthlySummary,
   getPendingTransactions,
+  getDaysInMonth,
   shiftMonth,
 } from '../domain/calculations';
 import { LeftoverPlacesTip, LeftoverWindow, listAccountChanges } from '../components/accounts/LeftoverWindow';
@@ -40,7 +41,8 @@ import { getBankCashEffect } from '../domain/reconciliation';
 import { COMPARE_DAYS, getChangeText, getHomeFacts } from '../domain/stories/home';
 import { getMonthTimeline } from '../domain/timeline';
 import type { TransactionFilterPreset } from '../domain/types';
-import { PACE, placeKey, useTweened, type Pace } from '../hooks/useTweened';
+import { PACE, orderKey, useTweened, type Pace } from '../hooks/useTweened';
+import { useLater } from '../hooks/useLater';
 import { useFinance } from '../store/FinanceContext';
 import { cn, formatBRL, formatDateBR, formatMonthShort } from '../utils/format';
 
@@ -72,6 +74,9 @@ const SHOWN = 3;
 
 const NONE: ReadonlySet<string> = new Set();
 
+/** The figure was already seen since the app was opened. */
+let hasOpened = false;
+
 export function HomePage() {
   const {
     state,
@@ -102,7 +107,8 @@ export function HomePage() {
   const pace = picked?.period === period ? picked.pace : 'change';
   const setStep = useCallback((next: number | null, how: Pace) => setPicked({ period, step: next, pace: how }), [period]);
   const isWhole = step === lastStep;
-  const [view, setView] = useState<SpendingView>('RHYTHM');
+  const [pickedView, setView] = useState<SpendingView | null>(null);
+  const view = pickedView ?? state.preferences.spendingView ?? 'RHYTHM';
   const [comparing, setComparing] = useState(false);
   const [focus, setFocus] = useState<ReadonlySet<string>>(NONE);
 
@@ -126,9 +132,18 @@ export function HomePage() {
     () => (canCompare ? getMoneyFlow(state, previousMonth, undefined, today) : null),
     [state, canCompare, previousMonth, today]
   );
-  /** The month before is always whole, so a month under way shows how much of it was already reached. */
-  const rival = comparing ? previous : null;
-  const rivalName = getMonthName(previousMonth);
+  /** A month under way is compared only up to the same day of the month before; one that is over, with all of it. */
+  const rivalDay = isOver || step >= Math.min(getDaysInMonth(selectedMonth), getDaysInMonth(previousMonth)) ? null : step;
+  const rivalAt = useMemo(() => {
+    const known = new Map<number, MoneyFlow>();
+    return (day: number) => {
+      const flow = known.get(day) ?? getMoneyFlow(state, previousMonth, day, today);
+      known.set(day, flow);
+      return flow;
+    };
+  }, [state, previousMonth, today]);
+  const rival = !comparing || !canCompare ? null : rivalDay === null ? previous : rivalAt(rivalDay);
+  const rivalName = `${getMonthName(previousMonth)}${rivalDay === null ? '' : ` até o dia ${rivalDay}`}`;
   const shares = useMemo(() => {
     const map = new Map<string, number>();
     if (!rival) return map;
@@ -136,8 +151,12 @@ export function HomePage() {
       const past = getNodeBefore(rival, flow, node);
       if (past !== null) map.set(flowKey(node), node.amount / past);
     }
+    for (const group of groups) {
+      const past = rival.groups.find((g) => g.id === group.id)?.amount ?? 0;
+      if (past > 0) map.set(group.id, group.amount / past);
+    }
     return map;
-  }, [rival, flow]);
+  }, [rival, flow, groups]);
   const news = useMemo(() => {
     const map = new Map<string, number>();
     if (months || (day === null && !rival)) return map;
@@ -202,9 +221,14 @@ export function HomePage() {
 
   const target = useMemo(() => {
     const map = new Map(flow.nodes.map((node) => [flowKey(node), node.amount]));
-    getDrawingOrder(flow.nodes, groups).forEach((node, i) => {
-      map.set(presenceKey(flowKey(node)), 1);
-      map.set(placeKey(flowKey(node)), i);
+    getDrawingOrder(flow.nodes, groups).forEach((node, i, all) => {
+      const key = flowKey(node);
+      map.set(presenceKey(key), 1);
+      for (const below of all.slice(i + 1)) {
+        if (below.side !== node.side) continue;
+        const other = flowKey(below);
+        map.set(key < other ? orderKey(key, other) : orderKey(other, key), key < other ? 1 : 0);
+      }
     });
     for (const group of groups) {
       map.set(presenceKey(group.id), 1);
@@ -214,11 +238,16 @@ export function HomePage() {
       map.set(presenceKey(newsKey(key)), 1);
       if (change > 0) map.set(newsKey(key), change);
     }
+    for (const group of groups) if (shares.has(group.id)) map.set(presenceKey(newsKey(group.id)), 1);
     for (const [key, value] of Object.entries(flow.totals)) map.set(`#${key}`, value);
     map.set('#card', Math.max(0, flow.card.later));
     return map;
-  }, [flow, groups, news]);
-  const values = useTweened(target, pace);
+  }, [flow, groups, news, shares]);
+  const [entrance] = useState<Pace>(() => (hasOpened ? 'change' : 'open'));
+  useEffect(() => {
+    hasOpened = true;
+  }, []);
+  const values = useTweened(target, pace, entrance);
 
   const litDays = useMemo(() => {
     const days = new Set<number>();
@@ -394,8 +423,14 @@ export function HomePage() {
     ];
   };
 
-  const describeRival = (now: number, past: number | null) =>
-    past === null ? `Sem valor em ${rivalName}` : `${formatShare(now / past)} do total de ${rivalName}, ${money(past)}`;
+  const describeRival = (now: number, past: number | null) => {
+    if (past === null) return `Sem valor em ${rivalName}`;
+    const percent = getChangePercent(now / past);
+    // Up to a day of a month that is over, the other one is still whole
+    const month = isOver && !isWhole ? `${rivalName} inteiro` : rivalName;
+    const change = percent === 0 ? 'Igual a' : `${Math.abs(percent).toLocaleString('pt-BR')}% a ${percent > 0 ? 'mais' : 'menos'} que`;
+    return `${change} ${month}, ${money(past)}`;
+  };
 
   const pointNode = (node: FlowNode, at: Point) => {
     if (!focus.has(node.id) || focus.size > 1) setFocus(new Set([node.id]));
@@ -525,12 +560,12 @@ export function HomePage() {
 
   return (
     <div>
-      <section>
+      <section className="flex items-end justify-between gap-8">
         <div className="min-w-0">
           <Headline as="h1" data-ref="INI-01" className={PAGE_HEADLINE}>
             <Phrases text={isFuture ? `${title[0].toUpperCase()}${title.slice(1)} ainda não chegou.` : getHomeHeadline(flow)} />
           </Headline>
-          <Lead className="mt-4" data-ref="INI-02">
+          <Lead className="mt-3" data-ref="INI-02">
             {isFuture ? <FutureText /> : sentence.map((part, i) => {
               if (typeof part === 'string') {
                 // Punctuation right after a figure stays on its line
@@ -575,6 +610,56 @@ export function HomePage() {
             })}
           </Lead>
         </div>
+        {!isFuture && (
+          <div className="-mb-2 -mr-[11px] flex shrink-0 items-center">
+            {isOver && day !== null && (
+              <button
+                type="button"
+                data-ref="INI-04.c"
+                data-testid="whole-month"
+                className="mr-3 flex min-h-8 items-center text-sm text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)]"
+                onClick={() => {
+                  leave();
+                  setStep(null, 'change');
+                }}
+              >
+                Ver o mês inteiro
+              </button>
+            )}
+            <FigureOption
+              data-ref="INI-03.f"
+              data-testid="flow-view"
+              label="Gastos por forma de pagamento"
+              on={view === 'METHOD'}
+              title={view === 'RHYTHM' ? 'Ver gastos por forma de pagamento' : 'Ver gastos por recorrência'}
+              note={view === 'RHYTHM' ? 'Separa o que foi à vista do que foi no cartão de crédito.' : 'Separa o que é recorrente do que é esporádico.'}
+              onClick={() => {
+                leave();
+                setStep(day, 'change');
+                setView(view === 'RHYTHM' ? 'METHOD' : 'RHYTHM');
+              }}
+            >
+              <ArrowLeftRight size={17} aria-hidden />
+            </FigureOption>
+            {canCompare && (
+              <FigureOption
+                data-ref="INI-03.g"
+                data-testid="flow-compare"
+                label={`Comparar com ${rivalName}`}
+                on={comparing}
+                title={`${comparing ? 'Parar de comparar' : 'Comparar'} com ${rivalName}`}
+                note={comparing ? undefined : 'Mostra quanto cada item subiu ou caiu.'}
+                onClick={() => {
+                  leave();
+                  setStep(day, 'change');
+                  setComparing(!comparing);
+                }}
+              >
+                <TrendingUp size={17} aria-hidden />
+              </FigureOption>
+            )}
+          </div>
+        )}
       </section>
       <LeftoverWindow
         open={placesOpen}
@@ -588,63 +673,13 @@ export function HomePage() {
         <div className="h-10" />
       ) : (
         <>
-          <div className="mt-2 flex justify-end gap-6">
-            {isOver && day !== null && (
-              <button
-                type="button"
-                data-ref="INI-04.c"
-                data-testid="whole-month"
-                className="flex min-h-8 items-center text-sm text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)]"
-                onClick={() => {
-                  leave();
-                  setStep(null, 'change');
-                }}
-              >
-                Ver o mês inteiro
-              </button>
-            )}
-            {canCompare && (
-              <button
-                type="button"
-                data-ref="INI-03.g"
-                data-testid="flow-compare"
-                aria-pressed={comparing}
-                className={cn(
-                  'flex min-h-8 items-center gap-2 text-sm transition-colors hover:text-[var(--text-primary)]',
-                  comparing ? 'text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]'
-                )}
-                onClick={() => {
-                  leave();
-                  setStep(day, 'change');
-                  setComparing(!comparing);
-                }}
-              >
-                {comparing ? <X size={14} aria-hidden /> : <TrendingUp size={14} aria-hidden />}
-                {comparing ? `% do total de ${rivalName}` : 'Comparar com o mês anterior'}
-              </button>
-            )}
-            <button
-              type="button"
-              data-ref="INI-03.f"
-              data-testid="flow-view"
-              className="flex min-h-8 items-center gap-2 text-sm text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)]"
-              onClick={() => {
-                leave();
-                setStep(day, 'change');
-                setView(view === 'RHYTHM' ? 'METHOD' : 'RHYTHM');
-              }}
-            >
-              <ArrowLeftRight size={14} aria-hidden />
-              {view === 'RHYTHM' ? 'Ver à vista e cartão' : 'Ver o que é recorrente'}
-            </button>
-          </div>
-          <div className="mb-4 mt-1">
+          <div className="mb-1 mt-3">
             <FlowFigure
               flow={flow}
               values={values}
               news={news}
               shares={shares}
-              newsSince={rival ? `do total de ${rivalName}` : `no dia ${flow.day}`}
+              newsSince={rival ? `em relação a ${rivalName}` : `no dia ${flow.day}`}
               focus={focus}
               masked={masked}
               onPoint={pointNode}
@@ -701,6 +736,35 @@ export function HomePage() {
   );
 }
 
+/** What the diagram shows, as an icon that turns on and off. The hover says what a click does. */
+function FigureOption({ label, on, title, note, children, ...rest }: {
+  label: string;
+  on: boolean;
+  title: string;
+  note?: string;
+  onClick: () => void;
+  children: React.ReactNode;
+  'data-ref': string;
+  'data-testid': string;
+}) {
+  const { bind } = useHoverTip();
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={on}
+      className={cn(
+        'inline-flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]',
+        on ? 'text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]'
+      )}
+      {...bind(<TipContent title={title} note={note} />)}
+      {...rest}
+    >
+      {children}
+    </button>
+  );
+}
+
 /** A month that has not arrived: only what is already known of it. */
 function FutureText() {
   const { state, selectedMonth, privacyMode: masked } = useFinance();
@@ -723,10 +787,12 @@ function FutureText() {
 }
 
 function Facts() {
-  const { state, privacyMode: masked, setActiveRoute, navigateToTransactions } = useFinance();
+  const { state, privacyMode: masked, setActiveRoute } = useFinance();
   const { bind, hide } = useHoverTip();
   const today = todayIso();
-  const facts = useMemo(() => getHomeFacts(state, today), [state, today]);
+  const facts = useLater(state, () => getHomeFacts(state, today), [today]);
+  // The place is kept, so that nothing moves when they arrive
+  if (!facts) return <div aria-busy="true" data-testid="home-facts-later" className="mt-1 min-h-[102px]" />;
   const { worth, bill, billBefore, runway, runwayBefore, spent, spentBefore } = facts;
   const essential = runway?.essential;
   const next = shiftMonth(today.slice(0, 7), 1);
@@ -840,7 +906,7 @@ function Facts() {
               ? change(essential.covers, runwayBefore?.essential?.covers)
               : change(runway.balance / runway.monthlySpending, runwayBefore && runwayBefore.balance / runwayBefore.monthlySpending)
           }
-          onClick={go(() => navigateToTransactions({ tab: 'recurrence' }))}
+          onClick={go(() => setActiveRoute('bills'))}
           {...bind(
             <>
               {essential && (
@@ -880,7 +946,7 @@ function Facts() {
                   ...(essential ? [{ label: 'Seus cofrinhos duram', text: months(runway.covers), total: true }] : []),
                   ...(runwayBefore && !essential ? [{ label: `${since}, cabiam`, text: months(runwayBefore.covers) }] : []),
                 ]}
-                action={essential ? 'Clique para ver as recorrências.' : 'Marque o que é essencial em Recorrência para ver quanto dura só com isso.'}
+                action={essential ? 'Clique para ver as contas fixas.' : 'Marque o que é essencial em Contas fixas para ver quanto dura só com isso.'}
               />
             </>
           )}

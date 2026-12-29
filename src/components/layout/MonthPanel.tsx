@@ -28,6 +28,9 @@ function formatShortPeriod(from: string, to: string): string {
 export const formatPeriod = (from: string, to: string) =>
   from === to ? capitalize(formatMonthLabel(to)) : formatShortPeriod(from, to);
 
+/** The place of a month fits R$ 99.999,99; from there on it is rounded, and the hover has it whole. */
+const formatPlace = (value: number, masked: boolean) => formatBRL(value, { masked, compact: Math.abs(value) >= 100_000 });
+
 function MonthTip({ m, masked }: { m: TimelineMonth; masked: boolean }) {
   const name = `${getMonthName(m.month)} de ${m.month.slice(0, 4)}`;
   if (m.phase === 'future') {
@@ -238,7 +241,7 @@ export function MonthPanel({
             >
               <span className="block text-sm font-medium">{name.slice(0, 3)}</span>
               <span className={cn('mt-0.5 block whitespace-nowrap text-[13px] tabular-nums', !(isIn && isEnd) && 'text-[var(--text-secondary)]')}>
-                {isFuture && data.billsTotal === 0 ? '\u00a0' : formatBRL(isFuture ? data.billsTotal : getPutAside(data), { masked })}
+                {isFuture && data.billsTotal === 0 ? '\u00a0' : formatPlace(isFuture ? data.billsTotal : getPutAside(data), masked)}
               </span>
               <span
                 aria-hidden

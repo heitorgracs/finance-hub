@@ -11,7 +11,7 @@ export function FormSection({
   return (
     <section
       {...rest}
-      className="grid gap-x-12 gap-y-4 border-t border-[var(--border-subtle)] py-7 lg:grid-cols-[250px_minmax(0,1fr)]"
+      className="grid gap-x-12 gap-y-4 border-t border-[var(--border-subtle)] py-5 lg:grid-cols-[250px_minmax(0,1fr)]"
     >
       <div>
         <h2 className="text-lg font-medium leading-snug text-[var(--text-primary)]">{title}</h2>
@@ -39,7 +39,7 @@ export function FormRow({
 }) {
   const Label = htmlFor ? 'label' : 'p';
   return (
-    <div className={cn('flex flex-wrap items-center justify-between gap-x-8 gap-y-3 py-4', className)}>
+    <div className={cn('flex flex-wrap items-center justify-between gap-x-8 gap-y-3 py-3', className)}>
       <div className="min-w-0 max-w-[56ch] flex-1 basis-64">
         <Label {...(htmlFor ? { htmlFor } : {})} className="block text-base text-[var(--text-primary)]">
           {label}

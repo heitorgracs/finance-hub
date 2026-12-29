@@ -1,6 +1,7 @@
-import { getCofrinhoYieldForecast, getCreditCardInvoices, getMonthlySummary, round2 } from './calculations';
+import { getCofrinhoYieldForecast, getCreditCardInvoices, getMonthlySummary, round2, splitPutAside } from './calculations';
 import { todayIso } from './localDate';
-import { getCardCarry } from './moneyFlow';
+import { getCardTiming } from './moneyFlow';
+import { getTransactionsByMonth } from './stateCache';
 import type { FinanceState } from './types';
 
 export interface TimelineBill {
@@ -53,10 +54,7 @@ export function getMonthTimeline(
   }
 
   const months = new Set([now, selected, ...billsByMonth.keys()]);
-  for (const tx of state.transactions) {
-    const month = tx.date.slice(0, 7);
-    if (month <= now) months.add(month);
-  }
+  for (const month of getTransactionsByMonth(state).keys()) if (month <= now) months.add(month);
 
   const forecastOf = (month: string) =>
     round2(getCofrinhoYieldForecast(state, month, today).reduce((sum, item) => sum + item.amount, 0));
@@ -67,8 +65,9 @@ export function getMonthTimeline(
       return [{ month, phase: 'future', income: 0, spent: 0, saved: 0, invested: 0, cardLater: 0, cardEarlier: 0, result: 0, bills, billsTotal, yieldForecast: forecastOf(month) }];
     }
     const s = getMonthlySummary(state, month, month === now ? today : undefined);
-    const card = getCardCarry(state, `${month}-01`, month === now ? today : `${month}-31`, today);
-    const isEmpty = [s.receitas, s.despesas, s.guardado, s.investimentos, card.later, card.earlier].every((v) => Math.abs(v) < 0.005);
+    const { saved, invested } = splitPutAside(s);
+    const card = getCardTiming(state, `${month}-01`, month === now ? today : `${month}-31`, today);
+    const isEmpty = [s.receitas, s.despesas, saved, invested, card.later, card.earlier].every((v) => Math.abs(v) < 0.005);
     if (isEmpty && month !== now && month !== selected) return [];
     return [
       {
@@ -76,11 +75,11 @@ export function getMonthTimeline(
         phase: month === now ? 'current' : 'past',
         income: s.receitas,
         spent: s.despesas,
-        saved: s.guardado,
-        invested: s.investimentos,
+        saved,
+        invested,
         cardLater: card.later,
         cardEarlier: card.earlier,
-        result: round2(s.receitas - s.despesas - s.guardado - s.investimentos + card.later - card.earlier),
+        result: round2(s.receitas - s.despesas - saved - invested + card.later - card.earlier),
         bills: [],
         billsTotal: 0,
         yieldForecast: month === now ? forecastOf(month) : 0,

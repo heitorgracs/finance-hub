@@ -1,7 +1,6 @@
 import 'dotenv/config';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
@@ -10,6 +9,7 @@ import type {
   BucketKind,
   CofrinhoSnapshot,
   FinanceState,
+  PathPlan,
   MerchantMemoryEntry,
   Tag,
   TagScope,
@@ -18,13 +18,17 @@ import type {
 } from '../src/domain/types.ts';
 import { getInvoiceMonthForDate, getThirdPartyDeposits, isThirdPartyWithdrawal } from '../src/domain/calculations.ts';
 import { linkKnownPairs, releaseBrokenPairs } from '../src/domain/ownTransfers.ts';
+import { followCofrinhoPair } from '../src/domain/cofrinhoPayments.ts';
+import { applyStateChanges, isSame, isStateChanges, type StateChanges } from '../src/utils/stateChanges.ts';
 import { normalizeMerchantKey } from '../src/domain/merchantNormalizer.ts';
-import { applySetup, SetupError, type SetupChoices } from '../src/domain/setup.ts';
+import { applySetup, BILL_KINDS, SetupError, type BillKind, type SetupChoices } from '../src/domain/setup.ts';
+import { parsePath, PathError } from '../src/domain/goals.ts';
 import {
   addB3ImportLog,
   closeDb,
   clearMockDataForRealTransition,
   deletePluggyItemRecord,
+  getDataMode,
   getDb,
   getDbPath,
   hasDatabaseFile,
@@ -33,11 +37,14 @@ import {
   listB3ImportLogs,
   listPluggyItems,
   getStateRevision,
+  getVault,
+  loadStateText,
   loadStateWithMeta,
   mutateStateAtomic,
   resetToDemoState,
   setDatabaseCreatedHandler,
   upsertPluggyItem,
+  warmState,
 } from './db.ts';
 import type { PluggyItemRecord } from './db.ts';
 import {
@@ -52,6 +59,7 @@ import {
   withCoherentType,
 } from './pluggyService.ts';
 import { APP_HOST, localOnly } from './localOnly.ts';
+import { extraRoutes } from './extraRoutes.ts';
 import { absorbKeys, canSee, getLockState, lockRoutes, requirePassword } from './lock.ts';
 import { areFilesProtected, getCloudFolder, protectUserFiles, securityHeaders } from './security.ts';
 import { listTransactionHistory, listUpdates, markUpdatesSeen } from './history.ts';
@@ -74,16 +82,38 @@ import { DEMO_ACCOUNT_IDS } from '../src/data/demo.ts';
 const PORT = Number(process.env.PORT) || 3001;
 
 // Opens the database, or an empty one in memory until there is something to save
-if (getLockState() !== 'LOCKED') getDb();
+try {
+  if (getLockState() !== 'LOCKED') getDb();
+} catch (err) {
+  // Just updated: it opened, and its format changes when this version is confirmed
+  if (getErrorStatus(err) !== 503) throw err;
+}
 
 export const app = express();
 
 // The app reaches the API through Vite's proxy, on its own origin, so no CORS header is needed.
 app.use(securityHeaders);
 app.use(localOnly);
+app.use('/api', extraRoutes);
 app.use('/api/lock', express.json({ limit: '4kb' }), lockRoutes);
 app.use('/api', requirePassword);
+// The whole state has no limit of its own: many years of data must always be saved. This is the longest text Node reads
+app.use('/api/state', express.json({ limit: '512mb' }));
 app.use(express.json({ limit: '15mb' }));
+
+/** A screen that already has the state asks only for what changed in it: the whole may have 40 MB. */
+app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+  if (req.get('X-State-Reply') === 'changes') {
+    const send = res.json.bind(res);
+    res.json = (body: Record<string, unknown>) => {
+      const changes = res.locals.changes as StateChanges[] | undefined;
+      if (!changes || res.statusCode >= 400) return send(body);
+      const { state: _state, nextState: _nextState, ...rest } = body;
+      return send({ ...rest, changes });
+    };
+  }
+  next();
+});
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -123,6 +153,8 @@ function saveMutation<T>(res: Response, mutator: Parameters<typeof mutateStateAt
   const result = mutateStateAtomic<T>((state, mode) => {
     previous = getStateRevision();
     return mutator(state, mode);
+  }, (changes) => {
+    ((res.locals.changes ??= []) as StateChanges[]).push(changes);
   });
   setRevisionHeaders(res, previous);
   return result;
@@ -247,6 +279,15 @@ function parseTransactionPatch(
   return patch;
 }
 
+
+function readPath(raw: unknown): PathPlan {
+  try {
+    return parsePath(raw);
+  } catch (err) {
+    throw err instanceof PathError ? makeHttpError(400, err.message) : err;
+  }
+}
+
 /** Only the known fields, with the right types: this body writes to several lists at once. */
 function parseSetupChoices(raw: unknown): SetupChoices {
   const bad = () => makeHttpError(400, 'Escolhas inválidas.');
@@ -264,7 +305,7 @@ function parseSetupChoices(raw: unknown): SetupChoices {
     return v;
   };
   if (!isObject(raw)) throw bad();
-  const out: SetupChoices = {};
+  const out: SetupChoices = raw.onlyTags === true ? { onlyTags: true } : {};
   if (raw.cofrinhos !== undefined) {
     out.cofrinhos = list(raw.cofrinhos).map((c) => {
       if (!isObject(c) || typeof c.id !== 'string' || typeof c.isMine !== 'boolean') throw bad();
@@ -272,6 +313,27 @@ function parseSetupChoices(raw: unknown): SetupChoices {
       if (cdiPercent !== null && cdiPercent > 500) throw bad();
       if (c.name !== undefined && (typeof c.name !== 'string' || c.name.trim().length > MAX_COFRINHO_NAME)) throw bad();
       return { id: c.id, isMine: c.isMine, cdiPercent, ...(c.name === undefined ? {} : { name: c.name }) };
+    });
+  }
+  if (raw.transfers !== undefined) {
+    out.transfers = list(raw.transfers).map((t) => {
+      if (!isObject(t) || typeof t.isOwn !== 'boolean') throw bad();
+      const ids = texts(t.ids);
+      if (ids.length < 1 || ids.length > 2) throw bad();
+      return { ids, isOwn: t.isOwn };
+    });
+  }
+  if (raw.newTags !== undefined) {
+    out.newTags = list(raw.newTags).map((t) => {
+      if (!isObject(t) || typeof t.id !== 'string' || !t.id.trim() || typeof t.name !== 'string' || !t.name.trim() || t.name.length > 60) throw bad();
+      if (typeof t.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(t.color)) throw bad();
+      return { id: t.id, name: t.name.trim(), color: t.color };
+    });
+  }
+  if (raw.moves !== undefined) {
+    out.moves = list(raw.moves).map((m) => {
+      if (!isObject(m) || typeof m.from !== 'string' || (m.to !== null && typeof m.to !== 'string')) throw bad();
+      return { from: m.from, to: m.to, transactionIds: texts(m.transactionIds) };
     });
   }
   if (raw.tags !== undefined) {
@@ -282,7 +344,37 @@ function parseSetupChoices(raw: unknown): SetupChoices {
   }
   if (raw.recurrences !== undefined) {
     if (!isObject(raw.recurrences)) throw bad();
-    out.recurrences = { accepted: texts(raw.recurrences.accepted), refused: texts(raw.recurrences.refused) };
+    const kind = (v: unknown): BillKind => {
+      if (!BILL_KINDS.includes(v as BillKind)) throw bad();
+      return v as BillKind;
+    };
+    const kinds = (v: unknown): Record<string, BillKind> => {
+      if (!isObject(v)) throw bad();
+      return Object.fromEntries(Object.entries(v).map(([key, k]) => [key, kind(k)]));
+    };
+    const names = (v: unknown): Record<string, string> => {
+      if (!isObject(v)) throw bad();
+      return Object.fromEntries(Object.entries(v).map(([key, name]) => {
+        if (typeof name !== 'string' || !name.trim() || name.length > 80) throw bad();
+        return [key, name.trim()];
+      }));
+    };
+    const { accepted, refused, kinds: chosen, known, names: given, added } = raw.recurrences;
+    out.recurrences = {
+      accepted: texts(accepted),
+      refused: texts(refused),
+      ...(chosen === undefined ? {} : { kinds: kinds(chosen) }),
+      ...(known === undefined ? {} : { known: kinds(known) }),
+      ...(given === undefined ? {} : { names: names(given) }),
+      ...(added === undefined
+        ? {}
+        : {
+            added: list(added).map((b) => {
+              if (!isObject(b) || typeof b.name !== 'string' || !b.name.trim() || b.name.length > 80) throw bad();
+              return { name: b.name.trim(), amount: amount(b.amount), kind: kind(b.kind) };
+            }),
+          }),
+    };
   }
   if (raw.limits !== undefined) {
     const { limits } = raw;
@@ -291,6 +383,26 @@ function parseSetupChoices(raw: unknown): SetupChoices {
       income: amount(limits.income),
       mode: limits.mode,
       amounts: Object.fromEntries(Object.entries(limits.amounts).map(([id, v]) => [id, amount(v)])),
+    };
+  }
+  if (raw.path !== undefined) out.path = readPath(raw.path);
+  if (raw.preferences !== undefined) {
+    const p = raw.preferences;
+    if (!isObject(p)) throw bad();
+    if (p.firstRoute !== undefined && p.firstRoute !== 'path' && p.firstRoute !== 'home') throw bad();
+    const mode = p.creditCardReferenceMode;
+    if (mode !== undefined && mode !== 'purchase_month' && mode !== 'invoice_month') throw bad();
+    const view = p.spendingView;
+    if (view !== undefined && view !== 'RHYTHM' && view !== 'METHOD') throw bad();
+    const flags = (['startHidden', 'roundTotals', 'syncOnOpen'] as const).filter((key) => p[key] !== undefined);
+    if (flags.some((key) => typeof p[key] !== 'boolean')) throw bad();
+    if (p.userName !== undefined && (typeof p.userName !== 'string' || !p.userName.trim() || p.userName.length > 80)) throw bad();
+    out.preferences = {
+      ...(p.userName ? { userName: (p.userName as string).trim() } : {}),
+      ...(p.firstRoute ? { firstRoute: p.firstRoute } : {}),
+      ...(mode ? { creditCardReferenceMode: mode } : {}),
+      ...(view ? { spendingView: view } : {}),
+      ...Object.fromEntries(flags.map((key) => [key, p[key]])),
     };
   }
   return out;
@@ -361,9 +473,6 @@ function applyUserPatch(
   return updated;
 }
 
-/** Same shape the database returns: no undefined keys. */
-const asStored = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
-
 /** Applies a user patch and frees the other half of any transfer it breaks. */
 function patchTransactions(
   state: FinanceState,
@@ -375,14 +484,12 @@ function patchTransactions(
   const patched = linkKnownPairs(state, ids).map((tx) =>
     ids.has(tx.id) ? applyUserPatch(tx, patch, state, explicit) : tx
   );
-  const transactions = releaseBrokenPairs({ ...state, transactions: patched });
-  const before = new Map(state.transactions.map((tx) => [tx.id, tx]));
-  return {
-    transactions,
-    changed: transactions.filter(
-      (tx) => tx !== before.get(tx.id) && !isDeepStrictEqual(asStored(tx), before.get(tx.id))
-    ),
-  };
+  const transactions = releaseBrokenPairs({ ...state, transactions: followCofrinhoPair(patched, ids) });
+  // Both steps change transactions where they are
+  const changed = transactions.filter((tx, i) => !isSame(tx, state.transactions[i]));
+  const hasMoved = transactions.some((tx, i) => tx.date !== state.transactions[i].date);
+  if (hasMoved) transactions.sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+  return { transactions, changed };
 }
 
 function upsertMerchantMemoryEntry(
@@ -409,7 +516,7 @@ app.get('/api/health', (req: Request, res: Response) => {
     res.json({ ok: true, locked: true });
     return;
   }
-  const { mode } = loadStateWithMeta();
+  const mode = getDataMode();
   const { pluggyConfigured, sandbox } = getPluggyStatus();
   res.json({
     ok: true,
@@ -436,47 +543,64 @@ app.post('/api/app/update', async (_req: Request, res: Response) => {
 });
 
 // 2. Load full state + metadata
-app.get('/api/state', (_req: Request, res: Response) => {
-  // Read first: if a write slips in between, the screen looks stale instead of up to date
-  const revision = getStateRevision();
-  const { state, mode } = loadStateWithMeta();
+const getStatus = () => {
   const { pluggyConfigured, sandbox } = getPluggyStatus();
-  const b3ImportLogs = listB3ImportLogs();
-  res.setHeader('X-State-Revision', String(revision));
-  res.json({
-    state,
-    revision,
+  return {
     hasDatabase: hasDatabaseFile(),
     filesProtected: areFilesProtected(),
     cloudFolder: getCloudFolder(path.dirname(getDbPath())),
-    mode,
+    mode: getDataMode(),
     pluggyConfigured,
     binanceConfigured: isBinanceConfigured(),
     sandbox,
-    b3ImportLogs,
-  });
+    b3ImportLogs: listB3ImportLogs(),
+  };
+};
+app.get('/api/status', (_req: Request, res: Response) => {
+  res.json(getStatus());
+});
+// Before the GET, which would also answer it: the screen only asks if something changed
+app.head('/api/state', (_req: Request, res: Response) => {
+  res.setHeader('X-State-Revision', String(getStateRevision()));
+  res.end();
+});
+app.get('/api/state', (_req: Request, res: Response) => {
+  // Read first: if a write slips in between, the screen looks stale instead of up to date
+  const revision = getStateRevision();
+  const body = Buffer.from(`{"state":${loadStateText()},${JSON.stringify({ revision, ...getStatus() }).slice(1)}`);
+  res.setHeader('X-State-Revision', String(revision));
+  // Another tab may not know about the password yet, and would keep a readable copy
+  if (getVault()) res.setHeader('X-Data-Encrypted', '1');
+  res.setHeader('Content-Length', body.length);
+  res.type('json').end(body);
+  // While the browser reads it, which takes longer
+  res.on('finish', () => setImmediate(warmState));
 });
 
 // 3. Persist state mutations from frontend
 app.put('/api/state', (req: Request, res: Response, next: NextFunction) => {
   try {
+    // Only what changed over the revision the screen has, or the whole state
+    const { changes } = (req.body ?? {}) as { changes?: unknown };
     const body = req.body as Partial<FinanceState> | undefined;
     if (
-      !body ||
-      !Array.isArray(body.accounts) ||
-      !Array.isArray(body.transactions) ||
-      !Array.isArray(body.buckets)
+      changes !== undefined
+        ? !isStateChanges(changes)
+        : !body || !Array.isArray(body.accounts) || !Array.isArray(body.transactions) || !Array.isArray(body.buckets)
     ) {
       res.status(400).json({ error: 'Payload de FinanceState inválido.' });
       return;
     }
 
-    const codesBefore = body.transactions.map((tx) => tx.code);
+    const sent = isStateChanges(changes) ? changes.transactions.flatMap((splice) => splice[2]) : body!.transactions!;
+    const codesBefore = sent.map((tx) => tx.code);
     saveMutation(res, (state, mode) => {
       // A screen that has not seen the latest write would undo it.
       const seen = req.get('X-State-Revision');
       const revision = getStateRevision();
-      if (seen === undefined ? mode === 'REAL' : seen !== String(revision)) {
+      const isStale = seen === undefined ? mode === 'REAL' || changes !== undefined : seen !== String(revision);
+      const next = isStale ? null : isStateChanges(changes) ? applyStateChanges(state, changes) : (body as FinanceState);
+      if (!next) {
         throw Object.assign(
           makeHttpError(
             409,
@@ -489,7 +613,7 @@ app.put('/api/state', (req: Request, res: Response, next: NextFunction) => {
       const known = new Set(state.accounts.map((a) => a.id));
       if (
         mode === 'REAL' &&
-        body.accounts!.some((a) => DEMO_ACCOUNT_IDS.has(a.id) && !known.has(a.id))
+        next.accounts.some((a) => DEMO_ACCOUNT_IDS.has(a.id) && !known.has(a.id))
       ) {
         throw makeHttpError(
           409,
@@ -497,18 +621,18 @@ app.put('/api/state', (req: Request, res: Response, next: NextFunction) => {
         );
       }
       return {
-      state: body as FinanceState,
+      state: next,
       result: { ok: true },
       audit: {
         entityType: 'STATE',
         entityId: 'app_state',
         action: 'UPDATE',
-        summary: `Estado sincronizado (${body.transactions!.length} transações, ${body.tags?.length ?? 0} tags)`,
+        summary: `Estado sincronizado (${next.transactions.length} transações, ${next.tags?.length ?? 0} tags)`,
       },
       };
     });
     // The screen does not know the codes given to what it has just created
-    const codesChanged = body.transactions.some((tx, i) => tx.code !== codesBefore[i]);
+    const codesChanged = sent.some((tx, i) => tx.code !== codesBefore[i]);
     res.json({ ok: true, codesChanged });
   } catch (err) {
     next(err);
@@ -541,8 +665,7 @@ app.patch('/api/transactions/:id', (req: Request, res: Response, next: NextFunct
     ]);
 
     const out = saveMutation(res, (state) => {
-      const idx = state.transactions.findIndex((t) => t.id === id);
-      if (idx < 0) {
+      if (!state.transactions.some((t) => t.id === id)) {
         throw makeHttpError(404, `Transação ${id} não encontrada.`);
       }
 
@@ -552,7 +675,7 @@ app.patch('/api/transactions/:id', (req: Request, res: Response, next: NextFunct
         allowedPatch,
         false
       );
-      const updatedTx = nextTransactions[idx];
+      const updatedTx = nextTransactions.find((t) => t.id === id)!;
 
       let nextMemory = state.merchantMemory ?? [];
       const isClassificationPatch =
@@ -1086,7 +1209,30 @@ app.post('/api/setup', (req: Request, res: Response, next: NextFunction) => {
           entityType: 'STATE',
           entityId: 'setup',
           action: 'UPDATE',
-          summary: `Pré-configuração confirmada (${count} lançamentos, ${choices.recurrences?.accepted.length ?? 0} recorrências)`,
+          summary: `${choices.onlyTags ? 'Tags conferidas' : 'Primeiros passos confirmada'} (${count} lançamentos, ${choices.recurrences?.accepted.length ?? 0} recorrências)`,
+        },
+      };
+    });
+    res.json(out);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 3e-2. Goals and what was agreed about the months (PUT /api/path)
+app.put('/api/path', (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const path = readPath(req.body);
+    const out = saveMutation(res, (state) => {
+      const nextState: FinanceState = { ...state, path };
+      return {
+        state: nextState,
+        result: { ok: true, state: nextState },
+        audit: {
+          entityType: 'STATE',
+          entityId: 'path',
+          action: 'UPDATE',
+          summary: `Destinos gravados (${path.goals.length} destinos, ${path.agreements.length} meses combinados)`,
         },
       };
     });
@@ -1105,6 +1251,9 @@ app.patch('/api/cofrinhos/:id', (req: Request, res: Response, next: NextFunction
       if (body[flag] !== undefined && typeof body[flag] !== 'boolean') {
         throw makeHttpError(400, `Valor inválido para "${flag}".`);
       }
+    }
+    if (body.ignoredGap !== undefined && !(typeof body.ignoredGap === 'number' && Number.isFinite(body.ignoredGap) && body.ignoredGap >= 0)) {
+      throw makeHttpError(400, 'Valor inválido para "ignoredGap".');
     }
     if (body.purpose !== undefined && body.purpose !== 'INVESTMENT' && body.purpose !== 'SAVINGS') {
       throw makeHttpError(400, 'Valor inválido para "purpose".');
@@ -1165,6 +1314,7 @@ app.patch('/api/cofrinhos/:id', (req: Request, res: Response, next: NextFunction
               : undefined
             : prev.ownerLabel,
         ...(body.purpose !== undefined ? { purpose: body.purpose } : {}),
+        ...(body.ignoredGap !== undefined ? { ignoredGap: round2Local(body.ignoredGap) } : {}),
         ...(body.needsReview !== undefined ? { needsReview: body.needsReview } : {}),
         ...(body.countYieldAsIncome !== undefined
           ? { countYieldAsIncome: body.countYieldAsIncome }
@@ -1218,6 +1368,10 @@ app.post('/api/cofrinhos/:id/join', (req: Request, res: Response, next: NextFunc
       if (isReportedByBank(state, kept)) {
         throw makeHttpError(409, `O banco ainda informa o cofrinho ${kept.name}, então os dois existem ao mesmo tempo.`);
       }
+      // A new one that nobody has checked yet takes the owner of the one it continues
+      if (!added.needsReview && Boolean(added.excludeFromTotals) !== Boolean(kept.excludeFromTotals)) {
+        throw makeHttpError(409, 'Um destes cofrinhos é seu e o outro é de outra pessoa. Corrija de quem é antes de juntar.');
+      }
       const cofrinhos = joinCofrinhos(list, keptId, addedId);
       const nextState: FinanceState = { ...state, cofrinhos, accounts: recomputeReserves(state.accounts, cofrinhos) };
       return {
@@ -1265,8 +1419,8 @@ app.get('/api/audit-logs', (req: Request, res: Response) => {
 });
 
 // 3f. What each update brought, and the history of one transaction
-app.get('/api/updates', (_req: Request, res: Response) => {
-  res.json({ updates: listUpdates(getDb()) });
+app.get('/api/updates', (req: Request, res: Response) => {
+  res.json({ updates: listUpdates(getDb(), 30, req.query.arrived === 'ids') });
 });
 app.post('/api/updates/seen', (req: Request, res: Response) => {
   const ids = (req.body as { ids?: unknown } | undefined)?.ids;
@@ -1699,7 +1853,7 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 
 const isDirectRun =
   process.argv[1] &&
-  (process.argv[1].endsWith('index.ts') || process.argv[1].endsWith('index.js'));
+  /[\\/]server[\\/](index|dev)\.[jt]s$/.test(process.argv[1]);
 
 if (isDirectRun) {
   void protectUserFiles();

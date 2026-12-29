@@ -154,13 +154,32 @@ export interface TipContentProps {
   masked?: boolean;
 }
 
+const MAX_ROWS = 12;
+
+/** A long list ends in one line with what is left, so that it still adds up and fits the screen. */
+function foldRows(rows: TipRow[]): TipRow[] {
+  if (rows.length <= MAX_ROWS) return rows;
+  const end = rows.findIndex((row) => row.total);
+  const list = end < 0 ? rows : rows.slice(0, end);
+  let cut = MAX_ROWS - 3;
+  while (list[cut]?.part) cut += 1;
+  const rest = list.slice(cut).filter((row) => !row.part);
+  if (rest.length < 2) return rows;
+  const isMoney = rest.every((row) => row.text === undefined);
+  return [
+    ...list.slice(0, cut),
+    { label: `e mais ${rest.length}`, ...(isMoney ? { amount: rest.reduce((sum, row) => sum + (row.amount ?? 0), 0) } : { text: '' }) },
+    ...rows.slice(list.length),
+  ];
+}
+
 export function TipContent({ amount, title, facts, note, compare, chart, rows, action, masked }: TipContentProps) {
   const line = (facts ?? []).filter(Boolean).join(' · ');
   return (
     <div className="space-y-1">
       {amount !== undefined && (
         <p className="text-2xl font-normal leading-tight tracking-tight tabular-nums">
-          {formatBRL(amount, { masked })}
+          {formatBRL(amount, { decimals: 2, masked })}
         </p>
       )}
       {title && <p className={amount === undefined ? 'font-medium' : undefined}>{title}</p>}
@@ -170,7 +189,7 @@ export function TipContent({ amount, title, facts, note, compare, chart, rows, a
       {chart}
       {rows && rows.length > 0 && (
         <ul className="!mt-2.5 space-y-1 border-t border-current/25 pt-2.5">
-          {rows.map((row, i) => (
+          {foldRows(rows).map((row, i) => (
             <li
               key={i}
               className={cn('flex justify-between gap-4', row.total && 'border-t border-current/25 pt-1 font-medium', row.part && 'pl-4 opacity-75')}
@@ -180,7 +199,7 @@ export function TipContent({ amount, title, facts, note, compare, chart, rows, a
                 {row.label}
               </span>
               <span className="shrink-0 tabular-nums">
-                {row.text ?? formatBRL(row.amount ?? 0, { masked })}
+                {row.text ?? formatBRL(row.amount ?? 0, { decimals: 2, masked })}
               </span>
             </li>
           ))}

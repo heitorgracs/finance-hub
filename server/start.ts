@@ -1,20 +1,24 @@
 /**
- * `npm start`: builds the screens, opens the app and, when it asks, changes its version.
+ * `npm start`: builds the screens when they changed, opens the app and, when it asks, changes its version.
  * It stays outside the app because a program cannot replace its own files and open itself again.
  * Runs under plain Node: import nothing from node_modules here.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { getSourceKey, isBuilt, saveBuilt } from './buildStamp.ts';
 import { UPDATE_EXIT_CODE, finishSwap, readReady, saveUpdateError, swapFiles, undoSwap } from './updateFiles.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const READY_TIMEOUT_MS = 60_000;
+/** The source also has the tools of development; the published app does not. */
+const PROGRAM = existsSync(path.join(ROOT, 'server/dev.ts')) ? 'server/dev.ts' : 'server/index.ts';
 
 let app = null as ChildProcess | null;
 
 /** Resolves when the app answers or ends, whichever comes first. */
 function openApp(): { ready: Promise<boolean>; ended: Promise<number> } {
-  const child = spawn(process.execPath, ['--import', 'tsx', 'server/index.ts', '--app'], {
+  const child = spawn(process.execPath, ['--import', 'tsx', PROGRAM, '--app', ...process.argv.slice(2)], {
     cwd: ROOT,
     stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
     env: { ...process.env, FINANCE_HUB_STARTER: '1' },
@@ -47,8 +51,12 @@ if (undoSwap(ROOT)) {
   console.log('Uma atualização foi interrompida: o app voltou para a versão anterior.');
 }
 
-const build = spawnSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build'], { cwd: ROOT, stdio: 'inherit' });
-if (build.status !== 0) process.exit(build.status ?? 1);
+const key = getSourceKey(ROOT);
+if (!isBuilt(ROOT, key)) {
+  const build = spawnSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build'], { cwd: ROOT, stdio: 'inherit' });
+  if (build.status !== 0) process.exit(build.status ?? 1);
+  saveBuilt(ROOT, key);
+}
 
 let current = openApp();
 for (;;) {

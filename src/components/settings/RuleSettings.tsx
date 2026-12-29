@@ -4,6 +4,7 @@ import type { CashFlowCategory, ClassificationRule } from '../../domain/types';
 import { useFinance } from '../../store/FinanceContext';
 import { cn, formatBRL } from '../../utils/format';
 import { Button } from '../ui/DataTableControls';
+import { useShortList } from '../ui/ShortList';
 import { Switch } from './FormSection';
 import { RuleEditor } from './RuleEditor';
 
@@ -48,8 +49,8 @@ export function RuleSettings() {
           .join(' ou ')}`,
       account && `a conta é ${account.name}`,
       match.transactionType && TYPE_LABELS[match.transactionType],
-      typeof match.minAmount === 'number' && `o valor é de pelo menos ${formatBRL(match.minAmount, { masked })}`,
-      typeof match.maxAmount === 'number' && `o valor é de até ${formatBRL(match.maxAmount, { masked })}`,
+      typeof match.minAmount === 'number' && `o valor é de pelo menos ${formatBRL(match.minAmount, { decimals: 2, masked })}`,
+      typeof match.maxAmount === 'number' && `o valor é de até ${formatBRL(match.maxAmount, { decimals: 2, masked })}`,
     ].filter((x): x is string => Boolean(x));
     const then = [
       bucket && `meta ${bucket.name}`,
@@ -64,9 +65,11 @@ export function RuleSettings() {
     ];
   };
 
+  const { shown: shownRules, more: moreRules } = useShortList(rules, 15, 'regras');
+
   return (
     <div>
-      <div data-ref="CFG-09" className="flex flex-wrap items-center justify-between gap-x-8 gap-y-4 pb-6">
+      <div data-ref="CFG-09" className="flex flex-wrap items-center justify-between gap-x-8 gap-y-4 pb-4">
         <p className="text-base text-[var(--text-secondary)]" data-testid="rules-preview-badge">
           {pending === 0
             ? '0 pendentes: as regras já valem para todos os lançamentos.'
@@ -90,18 +93,18 @@ export function RuleSettings() {
       </div>
 
       {rules.length === 0 ? (
-        <p className="border-t border-[var(--border-subtle)] py-8 text-base text-[var(--text-secondary)]">
+        <p className="border-t border-[var(--border-subtle)] py-5 text-base text-[var(--text-secondary)]">
           Uma regra dá meta e tag sozinha a lançamentos que se repetem.
         </p>
       ) : (
         <ul data-ref="CFG-10" className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
-          {rules.map((rule) => {
+          {shownRules.map((rule) => {
             const [when, then] = describe(rule);
             return (
               <li
                 key={rule.id}
                 data-testid={`rule-card-${rule.id}`} data-ref="CFG-10.a"
-                className="grid grid-cols-[28px_minmax(0,1fr)] items-start gap-x-3 gap-y-2 py-5 sm:grid-cols-[28px_minmax(0,1fr)_auto] sm:items-center"
+                className="grid grid-cols-[28px_minmax(0,1fr)] items-start gap-x-3 gap-y-2 py-3 sm:grid-cols-[28px_minmax(0,1fr)_auto] sm:items-center"
               >
                 <span
                   className="self-start text-base leading-6 text-[var(--text-tertiary)] tabular-nums"
@@ -148,6 +151,7 @@ export function RuleSettings() {
           })}
         </ul>
       )}
+      {moreRules}
 
       <RuleEditor
         open={editor.open}

@@ -10,30 +10,30 @@ import {
   getPendingTransactions,
   getThirdPartyDeposits,
   getMonthlySummary,
+  splitPutAside,
   getMonthTransactions,
   getTransactionEffectiveMonth,
   round2,
-  type CashFlowKind,
 } from '../domain/calculations';
 import { DEFAULT_FILTERS, getFacets, matchesFilters, type TxFilters } from '../domain/transactionFacets';
 import { todayIso } from '../domain/localDate';
 import { getMonthName, getMonthTitle } from '../domain/narrative';
 import { countSuggested, getTagSuggestions } from '../domain/bankCategories';
 import { matchesCode, parseCodeSearch } from '../domain/transactionCodes';
-import { getReviewSentence, getTransactionsStory, sumFlows, type StoryPart } from '../domain/stories/accounts';
+import { getReviewSentence, getTransactionsStory, sumFlows } from '../domain/stories/accounts';
 import { useFinance } from '../store/FinanceContext';
-import { cn, formatBRL, formatMonthShort } from '../utils/format';
+import { cn, formatBRL, formatMonthList } from '../utils/format';
 import { Story, type StoryFigure } from '../components/accounts/Story';
 import { useInfoTip } from '../components/accounts/useInfoTip';
 import { PropagationReviewModal } from '../components/transactions/PropagationReviewModal';
-import { RecurrenceFormModal, type RecurrenceTarget } from '../components/transactions/RecurrenceFormModal';
-import { getRecurrenceSuggestions, getRecurrenceSummary, getRecurrenceViews } from '../domain/recurrences';
-import { RecurrencePanel } from '../components/transactions/RecurrencePanel';
+import { getPayee, getRecurringShares } from '../domain/recurrences';
+import { DayBars } from '../components/transactions/DayBars';
+import { TransactionDetail } from '../components/transactions/TransactionDetail';
 import { SplitTransactionModal } from '../components/transactions/SplitTransactionModal';
 import { TagSuggestionsModal } from '../components/transactions/TagSuggestionsModal';
 import { TransactionFilters } from '../components/transactions/TransactionFilters';
 import { TransactionFormModal } from '../components/transactions/TransactionFormModal';
-import { ROW_GRID, TransactionRow } from '../components/transactions/TransactionRow';
+import { TransactionRow } from '../components/transactions/TransactionRow';
 import { Checkbox } from '../components/ui/Checkbox';
 import { Button } from '../components/ui/DataTableControls';
 import { TipContent } from '../components/ui/HoverTip';
@@ -41,10 +41,10 @@ import { InlineSelect } from '../components/ui/InlineSelect';
 import { SegmentedControl } from '../components/ui/MotionPrimitives';
 import { PageHeader } from '../components/ui/PageHeader';
 
-type TxTab = 'history' | 'recurrence';
+type Grouping = 'day' | 'tag' | 'place' | 'account';
 type SortField = 'date' | 'description' | 'amount';
 
-const PAGE_SIZE = 20;
+const STEP = 60;
 
 const WEEKDAYS = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
 
@@ -58,9 +58,7 @@ function getDayLabel(date: string, withMonth: boolean): string {
 export function TransactionsPage() {
   const {
     state,
-    generateAllDueRecurrences,
     selectedMonth,
-    setSelectedMonth,
     privacyMode: masked,
     txFilterPreset,
     clearTxFilterPreset,
@@ -74,15 +72,16 @@ export function TransactionsPage() {
   const { info } = useInfoTip();
   const currentYear = todayIso().slice(0, 4);
 
-  const [activeTab, setActiveTab] = useState<TxTab>('history');
+  const [grouping, setGrouping] = useState<Grouping>('day');
+  /** The one in the panel beside the table. */
+  const [openId, setOpenId] = useState<string | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [filters, setFilters] = useState<TxFilters>(DEFAULT_FILTERS);
   const [sort, setSort] = useState<{ field: SortField; dir: 'asc' | 'desc' }>({ field: 'date', dir: 'desc' });
-  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(STEP);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [formTarget, setFormTarget] = useState<Transaction | 'new' | null>(null);
   const [splitting, setSplitting] = useState<Transaction | null>(null);
-  const [recurrenceOpen, setRecurrenceOpen] = useState<RecurrenceTarget | null>(null);
   const [propagationOpen, setPropagationOpen] = useState(false);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const tagSuggestions = useMemo(() => getTagSuggestions(state), [state]);
@@ -110,13 +109,13 @@ export function TransactionsPage() {
     const preset = Object.fromEntries(
       Object.entries(txFilterPreset).filter(([key, value]) => key in DEFAULT_FILTERS && value !== undefined)
     ) as Partial<TxFilters>;
-    setActiveTab(txFilterPreset.tab ?? 'history');
     setFilters({ ...DEFAULT_FILTERS, ...preset });
     clearTxFilterPreset();
   }, [txFilterPreset, clearTxFilterPreset]);
 
   useEffect(() => {
-    setPage(1);
+    setLimit(STEP);
+    setOpenId(null);
     setSelectedIds(new Set());
   }, [selectedMonth, filters]);
 
@@ -206,20 +205,81 @@ export function TransactionsPage() {
     });
   }, [filtered, sort]);
 
-  const totalPages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
-  const safePage = Math.min(page, totalPages);
-  const rows = useMemo(() => sorted.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE), [sorted, safePage]);
-
-  // By day while sorted by date; the total is the whole day's, even when it runs onto the next page
-  const byDay = sort.field === 'date';
+  /** Every group of the list, whole: the totals do not depend on how much of it is on screen. */
+  const allGroups = useMemo(() => {
+    const isByDay = grouping === 'day';
+    if (isByDay && sort.field !== 'date') return [{ key: 'all', label: '', list: sorted, totals: null, date: '' }];
+    const names = new Map(state.tags.map((tag) => [tag.id, tag.name]));
+    const accounts = new Map(state.accounts.map((a) => [a.id, a.name]));
+    const keyOf = (tx: Transaction): [string, string] => {
+      if (isByDay) return [tx.date, ''];
+      if (grouping === 'tag') return [names.has(tx.tagIds[0]) ? tx.tagIds[0] : '', names.get(tx.tagIds[0]) ?? 'Sem tag'];
+      if (grouping === 'account') return [tx.accountId, accounts.get(tx.accountId) ?? 'Conta'];
+      const { key, name } = getPayee(tx);
+      return [`${tx.type === 'INCOME' ? 'in' : 'out'}|${key || tx.description}`, name || tx.description];
+    };
+    const byKey = new Map<string, { label: string; list: Transaction[] }>();
+    for (const tx of sorted) {
+      const [key, label] = keyOf(tx);
+      const group = byKey.get(key);
+      if (group) group.list.push(tx);
+      else byKey.set(key, { label, list: [tx] });
+    }
+    const groups = [...byKey].map(([key, { label, list }]) => ({ key, label, list, totals: flowsOf(list), date: isByDay ? key : '' }));
+    const size = (g: (typeof groups)[number]) => Math.abs(g.totals.result - g.totals.invested);
+    return isByDay ? groups : groups.sort((a, b) => size(b) - size(a) || b.list.length - a.list.length);
+  }, [sorted, sort.field, grouping, state.tags, state.accounts, flowsOf]);
   const groups = useMemo(() => {
-    if (!byDay) return [{ date: '', rows, totals: null }];
-    return [...new Set(rows.map((tx) => tx.date))].map((date) => ({
-      date,
-      rows: rows.filter((tx) => tx.date === date),
-      totals: flowsOf(filtered.filter((tx) => tx.date === date)),
-    }));
-  }, [byDay, rows, filtered, flowsOf]);
+    let room = limit;
+    return allGroups.flatMap((g) => {
+      const rows = g.list.slice(0, Math.max(0, room));
+      room -= rows.length;
+      return rows.length > 0 ? [{ ...g, rows }] : [];
+    });
+  }, [allGroups, limit]);
+  const rows = useMemo(() => groups.flatMap((g) => g.rows), [groups]);
+  const opened = openId ? rows.find((tx) => tx.id === openId) : undefined;
+  const untagged = facets.tagId.get('UNTAGGED')?.length ?? 0;
+
+  /** The spending of each day of the month, whatever day is chosen. */
+  const days = useMemo(() => {
+    if (across) return null;
+    const recurring = getRecurringShares(state, [selectedMonth]);
+    const [year, month] = selectedMonth.split('-').map(Number);
+    const list = Array.from({ length: new Date(Date.UTC(year, month, 0)).getUTCDate() }, (_, i) => ({ date: `${selectedMonth}-${String(i + 1).padStart(2, '0')}`, spent: 0, count: 0 }));
+    for (const tx of candidates) {
+      if (!tx.date.startsWith(selectedMonth) || !matchesFilters(tx, { ...filters, date: '' }, context)) continue;
+      const day = list[Number(tx.date.slice(8, 10)) - 1];
+      const flow = flowById.get(tx.id);
+      day.count += 1;
+      if (flow?.kind === 'EXPENSE' && !recurring?.has(tx.id)) day.spent = round2(day.spent + flow.amount);
+    }
+    return list;
+  }, [state, across, candidates, filters, context, flowById, selectedMonth]);
+
+  const table = useRef<HTMLTableElement>(null);
+  const names = () => [...(table.current?.querySelectorAll<HTMLButtonElement>('[data-testid="tx-origin"]') ?? [])];
+  const close = () => {
+    const at = rows.findIndex((tx) => tx.id === openId);
+    setOpenId(null);
+    names()[at]?.focus();
+  };
+  /** On the name of a row: the arrows change the row and space marks it. */
+  const onKeys = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape' && openId) return close();
+    const list = names();
+    const at = list.indexOf(e.target as HTMLButtonElement);
+    if (at < 0) return;
+    if (e.key === ' ') toggleIds([rows[at].id], !selectedIds.has(rows[at].id));
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const next = at + (e.key === 'ArrowDown' ? 1 : -1);
+      if (!list[next]) return;
+      list[next].focus();
+      list[next].scrollIntoView({ block: 'nearest' });
+      if (openId) setOpenId(rows[next].id);
+    } else return;
+    e.preventDefault();
+  };
 
   const { includeInternal: _i, includeHidden: _h, ...narrowing } = filters;
   const isFiltered = (Object.keys(narrowing) as (keyof typeof narrowing)[]).some(
@@ -246,8 +306,7 @@ export function TransactionsPage() {
     const summary = getMonthlySummary(state, selectedMonth);
     return [
       { label: 'Rendimento dos cofrinhos, estimado', amount: summary.cofrinhosYieldIncome },
-      { label: 'Investido em cofrinhos', amount: summary.investCofrinhos },
-      { label: 'Guardado em cofrinhos', amount: summary.guardado },
+      { label: 'Guardado em cofrinhos', amount: splitPutAside(summary).saved },
     ].filter((row) => row.amount !== 0);
   }, [state, selectedMonth]);
 
@@ -274,24 +333,13 @@ export function TransactionsPage() {
           />
           {homeOnly.length > 0 && !isFiltered && (
             <div className="mt-3">
-              <TipContent masked={masked} title="O Início também conta" rows={homeOnly} />
+              <TipContent masked={masked} title="O Mês também conta" rows={homeOnly} />
             </div>
           )}
         </>
       ),
     },
   };
-
-  const recurring = useMemo(() => {
-    const views = getRecurrenceViews(state, selectedMonth);
-    // Only accounts without a bank need the app to write their payments
-    const manual = new Set(state.accounts.filter((a) => !a.itemId).map((a) => a.id));
-    const toWrite = views.flatMap(({ rec, current }) =>
-      rec.enabled && rec.frequency !== 'SOMETIMES' && manual.has(rec.accountId) && !current.payment ? [rec.id] : []
-    );
-    return { views, toWrite, summary: getRecurrenceSummary(views), suggestions: getRecurrenceSuggestions(state) };
-  }, [state, selectedMonth]);
-  const fixed = recurring.summary;
 
   // Income has no bucket
   const selectedExits = state.transactions.flatMap((tx) =>
@@ -304,10 +352,6 @@ export function TransactionsPage() {
       ids.forEach((id) => (on ? next.add(id) : next.delete(id)));
       return next;
     });
-  const goToPage = (next: number) => {
-    setPage(next);
-    tableTop.current?.scrollIntoView({ block: 'start', behavior: reduced ? 'auto' : 'smooth' });
-  };
 
   const sortButton = (field: SortField, label: string) => {
     const on = sort.field === field;
@@ -335,118 +379,20 @@ export function TransactionsPage() {
 
   const reviewing = filters.needsReview;
 
-  const fixedDetail: StoryPart[] = [];
-  if (fixed.income > 0 && fixed.expense > 0) {
-    fixedDetail.push('Entram ', { figure: 'fixedIn', amount: fixed.income }, ' que se repetem. ');
-  }
-  if (fixed.bills > 0 && fixed.left > 0) {
-    fixedDetail.push(
-      `${fixed.paid} de ${fixed.bills} contas já ${fixed.paid === 1 ? 'foi paga' : 'foram pagas'}. ${fixed.bills - fixed.paid === 1 ? 'Falta' : 'Faltam'} cerca de `,
-      { figure: 'left', amount: fixed.left },
-      '.'
-    );
-  } else if (fixed.bills > 0) {
-    fixedDetail.push('Todas as contas já foram pagas.');
-  }
-
   return (
     <div>
       <PageHeader
         title="Transações"
         code="TRA"
-        headline={
-          activeTab === 'history' ? (
-            <Story headline masked={masked} parts={story.headline} />
-          ) : state.recurrences.length === 0 ? (
-            recurring.suggestions.length > 0 ? (
-              recurring.suggestions.length === 1 ? '1 conta parece se repetir.' : `${recurring.suggestions.length} contas parecem se repetir.`
-            ) : (
-              'Nada se repete ainda.'
-            )
-          ) : (
-            <Story
-              headline
-              masked={masked}
-              parts={
-                fixed.expense > 0
-                  ? [`Em ${getMonthName(selectedMonth)} saem `, { figure: 'fixedOut', amount: fixed.expense }, '\nem contas que se repetem.']
-                  : fixed.income > 0
-                    ? [`Em ${getMonthName(selectedMonth)} entram `, { figure: 'fixedIn', amount: fixed.income }, '\nque se repetem.']
-                    : ['Nada se repete\nneste mês.']
-              }
-            />
-          )
-        }
-        detail={
-          activeTab === 'history' ? (
-            story.detail.length > 0 && <Story masked={masked} parts={story.detail} figures={figures} />
-          ) : state.recurrences.length === 0 ? (
-            recurring.suggestions.length > 0
-              ? 'Confirme as que fazem parte do seu mês. Nada entra sem a sua resposta.'
-              : 'O app avisa aqui quando algo se repete por três meses. Você também pode cadastrar.'
-          ) : (
-            fixedDetail.length > 0 && <Story masked={masked} parts={fixedDetail} />
-          )
-        }
-        tools={
-          <>
-            <SegmentedControl<TxTab>
-              data-ref="TRA-04"
-              layoutId="tx-tab"
-              size="sm"
-              value={activeTab}
-              onChange={setActiveTab}
-              options={[
-                { value: 'history', label: 'Histórico' },
-                {
-                  value: 'recurrence',
-                  label: 'Recorrência',
-                  badge: recurring.suggestions.length > 0 ? recurring.suggestions.length : undefined,
-                },
-              ]}
-            />
-            {activeTab === 'history' ? (
-              <Button
-                className="ml-auto"
-                variant="primary"
-                data-testid="add-tx-btn" data-ref="TRA-03.a"
-                leftIcon={<Plus className="h-4 w-4" />}
-                onClick={() => setFormTarget('new')}
-              >
-                Lançamento manual
-              </Button>
-            ) : (
-              <div className="ml-auto flex flex-wrap gap-2">
-                {recurring.toWrite.length > 1 && (
-                  <Button
-                    data-ref="TRA-03.b"
-                    variant="secondary"
-                    onClick={() => generateAllDueRecurrences(selectedMonth, recurring.toWrite)}
-                  >
-                    Lançar os pendentes
-                  </Button>
-                )}
-                <Button
-                  variant="primary"
-                  data-testid="add-recurrence-btn" data-ref="TRA-03.c"
-                  leftIcon={<Plus className="h-4 w-4" />}
-                  onClick={() => setRecurrenceOpen('new')}
-                >
-                  Nova recorrência
-                </Button>
-              </div>
-            )}
-          </>
+        headline={<Story headline masked={masked} parts={story.headline} />}
+        detail={story.detail.length > 0 && <Story masked={masked} parts={story.detail} figures={figures} />}
+        aside={
+          <Button variant="primary" data-testid="add-tx-btn" data-ref="TRA-03" leftIcon={<Plus className="h-4 w-4" />} onClick={() => setFormTarget('new')}>
+            Novo lançamento
+          </Button>
         }
       />
 
-      {activeTab === 'recurrence' && (
-        <div className="mt-5">
-          <RecurrencePanel views={recurring.views} suggestions={recurring.suggestions} onOpen={setRecurrenceOpen} />
-        </div>
-      )}
-
-      {activeTab === 'history' && (
         <div className="mt-5">
           {(pending.length > 0 || reviewing) && (
             <button
@@ -454,7 +400,7 @@ export function TransactionsPage() {
               data-testid="tx-review-line" data-ref="TRA-05"
               aria-pressed={reviewing}
               onClick={() => setFilters(reviewing ? DEFAULT_FILTERS : { ...DEFAULT_FILTERS, needsReview: true })}
-              className="group mb-5 flex w-full items-center gap-3 border-y border-[var(--border-subtle)] py-3.5 text-left text-sm transition-colors hover:bg-[var(--bg-subtle)]"
+              className="group mb-5 flex w-full items-center gap-3 border-y border-[var(--border-subtle)] py-2 text-left text-sm transition-colors hover:bg-[var(--bg-subtle)]"
             >
               <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-[var(--semantic-warning)]" />
               <span className="font-medium">
@@ -472,7 +418,7 @@ export function TransactionsPage() {
               type="button"
               data-testid="tx-suggestions-line" data-ref="TRA-18"
               onClick={() => setSuggestionsOpen(true)}
-              className="group mb-5 flex w-full items-center gap-3 border-y border-[var(--border-subtle)] py-3.5 text-left text-sm transition-colors hover:bg-[var(--bg-subtle)]"
+              className="group mb-5 flex w-full items-center gap-3 border-y border-[var(--border-subtle)] py-2 text-left text-sm transition-colors hover:bg-[var(--bg-subtle)]"
             >
               <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-[var(--semantic-expense)]" />
               <span className="font-medium">
@@ -494,7 +440,7 @@ export function TransactionsPage() {
                 animate={{ opacity: 1, y: 0 }}
                 exit={reduced ? { opacity: 0 } : { opacity: 0, y: -6 }}
                 data-testid="merchant-memory-banner" data-ref="TRA-06"
-                className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-[12px] bg-[var(--bg-elevated)] px-4 py-3 text-sm"
+                className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-[12px] bg-[var(--bg-elevated)] px-4 py-[7px] text-sm"
               >
                 <span>
                   {pendingMemorySuggestion.siblingCount === 1
@@ -502,7 +448,7 @@ export function TransactionsPage() {
                     : `Há ${pendingMemorySuggestion.siblingCount} lançamentos parecidos com `}
                   <strong className="font-medium">{pendingMemorySuggestion.label}</strong>
                   {pendingMemorySuggestion.months.length > 0 &&
-                    ` em ${pendingMemorySuggestion.months.map((m) => formatMonthShort(m)).join(', ')}`}
+                    ` ${pendingMemorySuggestion.months.length > 3 ? 'de' : 'em'} ${formatMonthList(pendingMemorySuggestion.months)}`}
                   .
                 </span>
                 <div className="flex items-center gap-2">
@@ -521,6 +467,8 @@ export function TransactionsPage() {
               </motion.div>
             )}
           </AnimatePresence>
+
+          {days && days.some((d) => d.count > 0) && <DayBars days={days} chosen={filters.date} onPick={(date) => patchFilters({ date })} />}
 
           <div ref={tableTop} data-ref="TRA-07" className="scroll-mt-28">
             <TransactionFilters
@@ -548,8 +496,43 @@ export function TransactionsPage() {
             </TransactionFilters>
           </div>
 
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <span id="tx-group" className="text-[13px] text-[var(--text-secondary)]">Agrupar por</span>
+            <SegmentedControl<Grouping>
+              data-ref="TRA-07.g"
+              layoutId="tx-group"
+              size="sm"
+              value={grouping}
+              onChange={(next) => {
+                setGrouping(next);
+                setLimit(STEP);
+              }}
+              options={[
+                { value: 'day', label: 'Dia' },
+                { value: 'tag', label: 'Tag' },
+                { value: 'place', label: 'Lugar' },
+                { value: 'account', label: 'Conta' },
+              ]}
+            />
+            {(untagged > 0 || filters.tagId === 'UNTAGGED') && (
+              <button
+                type="button"
+                data-ref="TRA-07.h"
+                data-testid="tx-untagged"
+                aria-pressed={filters.tagId === 'UNTAGGED'}
+                onClick={() => patchFilters({ tagId: filters.tagId === 'UNTAGGED' ? 'ALL' : 'UNTAGGED' })}
+                className={cn(
+                  'ml-auto h-9 rounded-full border px-4 text-sm font-medium transition-colors',
+                  filters.tagId === 'UNTAGGED' ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-text)]' : 'border-[var(--border-strong)] hover:border-[var(--text-primary)]'
+                )}
+              >
+                {untagged} sem tag
+              </button>
+            )}
+          </div>
+
           {rows.length === 0 ? (
-            <div data-ref="TRA-16" className="mt-6 flex flex-wrap items-center gap-3 border-t border-[var(--border-subtle)] py-8 text-sm text-[var(--text-secondary)]">
+            <div data-ref="TRA-16" className="mt-6 flex flex-wrap items-center gap-3 border-t border-[var(--border-subtle)] py-5 text-sm text-[var(--text-secondary)]">
               {isFiltered ? (
                 <>
                   Nada para mostrar aqui.
@@ -562,36 +545,29 @@ export function TransactionsPage() {
               )}
             </div>
           ) : (
-            <table data-ref="TRA-08" className="mt-4 w-full border-collapse text-left max-md:block md:table-fixed">
-              <thead className="max-md:block">
-                <tr
-                  className={cn(
-                    'h-10 border-b border-[var(--border-subtle)] text-xs text-[var(--text-tertiary)]',
-                    ROW_GRID
-                  )}
-                >
-                  <th className="font-normal max-md:justify-self-center md:w-8 md:pl-2">
+            <div className={cn('mt-3 grid gap-x-10', opened ? 'grid-cols-[minmax(0,1fr)_320px]' : 'grid-cols-[minmax(0,1fr)]')}>
+            <table ref={table} data-ref="TRA-08" onKeyDown={onKeys} className="w-full table-fixed border-separate border-spacing-0 self-start text-left">
+              <thead>
+                <tr className="h-10 text-[13px] [&>th]:border-b [&>th]:border-[var(--border-strong)] text-[var(--text-secondary)]">
+                  <th className="w-9 pl-2 font-normal">
                     <Checkbox
                       checked={allSelected}
                       indeterminate={selectedIds.size > 0 && !allSelected}
                       onChange={() => toggleIds(rows.map((tx) => tx.id), !allSelected)}
-                      ariaLabel="Selecionar todas da página"
+                      ariaLabel="Selecionar todas as linhas mostradas"
                       className="flex"
                     />
                   </th>
-                  <th className="font-normal max-md:hidden md:w-10">
-                    <span className="sr-only">Conta</span>
-                  </th>
-                  <th className="font-normal max-md:col-span-2">
+                  <th className="font-normal">
                     <span className="inline-flex gap-4">
                       {sortButton('date', 'Data')}
                       {sortButton('description', 'Descrição')}
                     </span>
                   </th>
-                  <th className="font-normal max-md:hidden md:w-[132px] lg:w-[190px]">Meta</th>
-                  <th className="font-normal max-md:hidden md:w-[132px] lg:w-[190px]">Tag</th>
-                  <th className="text-right font-normal md:w-[132px]">{sortButton('amount', 'Valor')}</th>
-                  <th className="md:w-11">
+                  <th className={cn('font-normal', opened ? 'w-[170px]' : 'w-[230px]')}>Tag</th>
+                  <th className={cn('font-normal', opened ? 'w-[120px]' : 'w-[210px]')}>Conta</th>
+                  <th className="w-[132px] text-right font-normal">{sortButton('amount', 'Valor')}</th>
+                  <th className="w-11">
                     <span className="sr-only">Ações</span>
                   </th>
                 </tr>
@@ -599,22 +575,25 @@ export function TransactionsPage() {
               {groups.map((group) => {
                 const net = group.totals && round2(group.totals.result - group.totals.invested);
                 return (
-                  <tbody key={group.date || 'all'} className="max-md:block">
-                    {group.totals && (
-                      <tr data-ref="TRA-08.a" className="text-xs text-[var(--text-secondary)] max-md:flex max-md:items-baseline max-md:justify-between max-md:pr-10 max-md:pt-6">
-                        <th scope="rowgroup" colSpan={5} className="pb-1.5 font-medium md:pl-2 md:pt-6">
-                          {getDayLabel(group.date, reviewing || !group.date.startsWith(selectedMonth))}
+                  <tbody key={group.key}>
+                    {group.totals && !(grouping === 'place' && group.list.length === 1) && (
+                      <tr data-ref="TRA-08.a" data-testid="tx-group-row" className="text-[13px] text-[var(--text-secondary)]">
+                        <th scope="rowgroup" colSpan={4} className="sticky top-[68px] z-10 bg-[var(--bg-canvas)] pb-2 pl-2 pt-5 font-normal">
+                          <span className="font-medium text-[var(--text-primary)]">
+                            {group.date ? getDayLabel(group.date, reviewing || !group.date.startsWith(selectedMonth)) : group.label}
+                          </span>
+                          {group.list.length > 1 && <span className="ml-3">{group.list.length} lançamentos</span>}
                         </th>
-                        <td className="whitespace-nowrap pb-1.5 text-right tabular-nums md:pt-6">
+                        <td className="sticky top-[68px] z-10 whitespace-nowrap bg-[var(--bg-canvas)] pb-2 pt-5 text-right tabular-nums">
                           {net !== null && group.totals.counted > 1 && (
                             <button
                               type="button"
-                              className="rounded-[4px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
-                              aria-label={`Total do dia: ${formatBRL(net, { masked, showSign: true })}`}
+                              className="rounded-[4px] hover:text-[var(--text-primary)]"
+                              aria-label={`Total${group.date ? ' do dia' : ` de ${group.label}`}: ${formatBRL(net, { decimals: 2, masked, showSign: true })}`}
                               {...info(
                                 <TipContent
                                   masked={masked}
-                                  title="Total do dia"
+                                  title={group.date ? 'Total do dia' : group.label}
                                   rows={[
                                     ...(group.totals.income ? [{ label: 'Entrou', amount: group.totals.income }] : []),
                                     ...(group.totals.spent ? [{ label: 'Saiu', amount: -group.totals.spent }] : []),
@@ -628,11 +607,11 @@ export function TransactionsPage() {
                                 />
                               )}
                             >
-                              {formatBRL(net, { masked, showSign: true })}
+                              {formatBRL(net, { decimals: 2, masked, showSign: true })}
                             </button>
                           )}
                         </td>
-                        <td className="max-md:hidden" />
+                        <td className="sticky top-[68px] z-10 bg-[var(--bg-canvas)]" />
                       </tr>
                     )}
                     {group.rows.map((tx) => (
@@ -640,7 +619,10 @@ export function TransactionsPage() {
                         key={tx.id}
                         tx={tx}
                         bucketMap={bucketMap}
-                        showDate={!byDay}
+                        showDate={!group.date}
+                        showAccount={grouping !== 'account'}
+                        open={openId === tx.id}
+                        onOpen={() => setOpenId(openId === tx.id ? null : tx.id)}
                         coverSuggestion={coverSuggestions.get(tx.id)}
                         reservedFor={deposits.get(tx.id)}
                         covered={covered.get(tx.id) ?? 0}
@@ -654,19 +636,14 @@ export function TransactionsPage() {
                 );
               })}
             </table>
+            {opened && <TransactionDetail tx={opened} onClose={close} onEdit={() => setFormTarget(opened)} onSplit={() => setSplitting(opened)} />}
+            </div>
           )}
 
-          {totalPages > 1 && (
-            <div data-ref="TRA-09" className="mt-8 flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)] tabular-nums sm:justify-end sm:gap-4">
-              <Button size="sm" disabled={safePage <= 1} onClick={() => goToPage(safePage - 1)}>
-                Anterior
-              </Button>
-              <span>
-                Página {safePage} de {totalPages}
-              </span>
-              <Button size="sm" disabled={safePage >= totalPages} onClick={() => goToPage(safePage + 1)}>
-                Próxima
-              </Button>
+          {rows.length < sorted.length && (
+            <div data-ref="TRA-22" className="mt-6 flex items-center justify-center gap-4 text-[13px] text-[var(--text-secondary)]">
+              <span className="tabular-nums">{rows.length} de {sorted.length}</span>
+              <Button size="sm" data-testid="tx-more" onClick={() => setLimit(limit + STEP)}>Mostrar mais</Button>
             </div>
           )}
 
@@ -717,11 +694,9 @@ export function TransactionsPage() {
             )}
           </AnimatePresence>
         </div>
-      )}
 
       <TransactionFormModal target={formTarget} onClose={() => setFormTarget(null)} />
       <SplitTransactionModal transaction={splitting} onClose={() => setSplitting(null)} />
-      <RecurrenceFormModal target={recurrenceOpen} onClose={() => setRecurrenceOpen(null)} />
       <TagSuggestionsModal
         open={suggestionsOpen}
         onClose={() => setSuggestionsOpen(false)}

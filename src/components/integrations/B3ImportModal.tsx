@@ -170,7 +170,7 @@ export function B3ImportModal({ open, onClose }: B3ImportModalProps) {
           }}
           data-testid="b3-xlsx-dropzone"
           className={cn(
-            'flex flex-col items-center justify-center rounded-[14px] border-2 border-dashed px-5 py-8 text-center transition-colors',
+            'flex flex-col items-center justify-center rounded-[14px] border-2 border-dashed px-5 py-5 text-center transition-colors',
             !backendStatus.online
               ? 'cursor-not-allowed border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 opacity-55'
               : isDragging

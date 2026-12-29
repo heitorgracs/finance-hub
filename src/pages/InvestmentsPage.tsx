@@ -8,6 +8,7 @@ import {
   getHistoryQuality,
   getInvestmentsDifference,
   getInvestmentsHeadline,
+  getOwnShare,
   getMovementSentence,
   getQuoteNotes,
   getFirstRecordMonth,
@@ -27,7 +28,9 @@ import { Button } from '../components/ui/DataTableControls';
 import { TipContent, type TipRow } from '../components/ui/HoverTip';
 import { InlineSelect } from '../components/ui/InlineSelect';
 import { SegmentedControl } from '../components/ui/MotionPrimitives';
+import { PutAndGrown } from '../components/wealth/PutAndGrown';
 import { PageHeader } from '../components/ui/PageHeader';
+import { useShortList } from '../components/ui/ShortList';
 import { ASSET_CLASS_LABELS, getInvestmentsAnalytics, type EnrichedB3Position } from '../domain/calculations';
 import { todayIso } from '../domain/localDate';
 import { getMonthName, getMonthTitle, joinText } from '../domain/narrative';
@@ -40,8 +43,8 @@ type Mode = 'DIVIDENDS' | 'QUOTES';
 type SortKey = 'netValue' | 'profitLoss' | 'ticker' | 'quantity' | 'averagePrice' | 'currentPrice' | 'assetClass' | 'brokerName';
 
 const SORT_LABELS: Record<SortKey, string> = {
-  netValue: 'Valor',
   profitLoss: 'Diferença em reais',
+  netValue: 'Valor',
   ticker: 'Nome',
   quantity: 'Quantidade',
   averagePrice: 'Preço pago',
@@ -89,7 +92,24 @@ export function InvestmentsPage() {
   );
   const received12m = dividendMonths.reduce((acc, d) => acc + d.received, 0);
   const upcoming = analytics.dividendsUpcoming;
-  const money = (value: number) => formatBRL(value, { masked });
+  const money = (value: number) => formatBRL(value, { decimals: 2, masked });
+
+  const valueFigure = {
+          color: 'var(--semantic-invest)',
+          testId: 'investments-value',
+          tip: () => (
+            <TipContent
+              title="Como se forma"
+              masked={masked}
+              rows={analytics.byAssetClass.map((c) => ({ label: c.label, amount: c.value }))}
+              note={
+                analytics.byAssetClass.some((c) => c.assetClass === 'RENDA_FIXA')
+                  ? 'Renda fixa já sem o imposto. O resto, pela cotação.'
+                  : 'Pela cotação, sem descontar imposto.'
+              }
+            />
+          ),
+        };
 
   const movementTip = () => (
     <TipContent
@@ -107,36 +127,22 @@ export function InvestmentsPage() {
       masked={masked}
     />
   );
-  const openMovements = () => navigateToTransactions({ bucketId: 'freedom' });
+  const openMovements = (kind: keyof typeof bridge.ids, label: string) => () =>
+    navigateToTransactions({ month: selectedMonth, only: { label, ids: bridge.ids[kind] }, includeInternal: true });
 
   return (
-    <div className="space-y-12">
+    <div className="space-y-7">
       <PageHeader
         title="Investimentos"
         code="INV"
-        className="mb-6"
+        className="mb-4"
         headline={
           <Sentence
             plain
             masked={masked}
             parts={headline}
             figures={{
-              value: {
-                color: 'var(--semantic-invest)',
-                testId: 'investments-value',
-                tip: () => (
-                  <TipContent
-                    title="Como se forma"
-                    masked={masked}
-                    rows={analytics.byAssetClass.map((c) => ({ label: c.label, amount: c.value }))}
-                    note={
-                      analytics.byAssetClass.some((c) => c.assetClass === 'RENDA_FIXA')
-                        ? 'Renda fixa já sem o imposto. O resto, pela cotação.'
-                        : 'Pela cotação, sem descontar imposto.'
-                    }
-                  />
-                ),
-              },
+              value: valueFigure,
             }}
           />
         }
@@ -146,6 +152,7 @@ export function InvestmentsPage() {
               masked={masked}
               parts={detail}
               figures={{
+                value: valueFigure,
                 difference: {
                   color: 'var(--semantic-invest)',
                   testId: 'investments-difference',
@@ -164,9 +171,9 @@ export function InvestmentsPage() {
                     />
                   ),
                 },
-                stocks: { color: 'var(--semantic-invest)', testId: 'investments-put', tip: movementTip, onClick: openMovements },
-                cofrinhos: { color: 'var(--semantic-invest)', tip: movementTip, onClick: openMovements },
-                withdrawn: { color: 'var(--flow-other)', tip: movementTip, onClick: openMovements },
+                stocks: { color: 'var(--semantic-invest)', testId: 'investments-put', tip: movementTip, onClick: openMovements('stocks', 'Colocado na bolsa') },
+                cofrinhos: { color: 'var(--semantic-invest)', tip: movementTip, onClick: openMovements('cofrinhos', 'Colocado nos cofrinhos') },
+                withdrawn: { color: 'var(--flow-other)', tip: movementTip, onClick: openMovements('withdrawn', 'Retirado dos investimentos') },
               }}
             />
           </span>
@@ -194,6 +201,8 @@ export function InvestmentsPage() {
         }
       />
 
+      {getOwnShare(analytics) !== null && <PutAndGrown positions={positions} classes={analytics.byAssetClass} />}
+
       {positions.length > 0 ? (
         <Positions
           positions={positions}
@@ -204,7 +213,7 @@ export function InvestmentsPage() {
           masked={masked}
         />
       ) : (
-        <div data-ref="INV-09" className="border-t border-[var(--border-subtle)] pt-6 text-[var(--text-secondary)]">
+        <div data-ref="INV-09" className="border-t border-[var(--border-subtle)] pt-4 text-[var(--text-secondary)]">
           <p className="max-w-[60ch]">
             Importe a planilha de posição da Área do Investidor da B3 ou conecte a sua corretora em Contas.
           </p>
@@ -229,7 +238,7 @@ export function InvestmentsPage() {
                     masked={masked}
                   />
                 )}
-                className="rounded-[6px] focus-visible:shadow-[var(--focus-ring)] focus-visible:outline-none grid grid-cols-[minmax(0,1fr)_auto] gap-x-6 gap-y-0.5 py-3 sm:grid-cols-[120px_minmax(0,1fr)_auto]"
+                className="rounded-[6px] focus-visible:shadow-[var(--focus-ring)] focus-visible:outline-none grid grid-cols-[minmax(0,1fr)_auto] gap-x-6 gap-y-0.5 py-[7px] sm:grid-cols-[120px_minmax(0,1fr)_auto]"
               >
                 <span className="text-[var(--text-secondary)] tabular-nums max-sm:order-last">
                   {formatDateBR(m.maturityDate)}
@@ -248,7 +257,7 @@ export function InvestmentsPage() {
       )}
 
       {(positions.length > 0 || received12m > 0 || upcoming.length > 0) && (
-        <div className="grid gap-x-14 gap-y-12 lg:grid-cols-[minmax(0,8fr)_minmax(0,5fr)]">
+        <div className="grid gap-x-14 gap-y-7 lg:grid-cols-[minmax(0,8fr)_minmax(0,5fr)]">
           <Performance dividends={dividendMonths} analytics={analytics} masked={masked} />
 
           {received12m > 0 || upcoming.length > 0 ? (
@@ -334,7 +343,7 @@ function Positions({
   const { press } = usePressTip();
   const [picked, setPicked] = useState<'ALL' | B3AssetClass>('ALL');
   const [search, setSearch] = useState('');
-  const [sortKey, setSortKey] = useState<SortKey>('netValue');
+  const [sortKey, setSortKey] = useState<SortKey>('profitLoss');
   const [ascending, setAscending] = useState(false);
   const [lit, setLit] = useState<{ assetClass?: B3AssetClass; brokerName?: string } | null>(null);
 
@@ -350,17 +359,27 @@ function Positions({
           (classFilter === 'ALL' || p.assetClass === classFilter) &&
           `${p.ticker} ${p.name} ${p.brokerName}`.toLowerCase().includes(query)
       )
-      .sort((a, b) => (ascending ? order(a, b) : order(b, a)));
+      .sort((a, b) => {
+        // Without the price paid there is no difference to compare: always at the end, the largest first
+        if (sortKey === 'profitLoss' && !(a.hasCostBasis && b.hasCostBasis)) {
+          return Number(b.hasCostBasis) - Number(a.hasCostBasis) || b.netValue - a.netValue;
+        }
+        return ascending ? order(a, b) : order(b, a);
+      });
   }, [positions, classFilter, query, sortKey, ascending]);
+
+  const { shown, more } = useShortList(visible, 20, 'ativos');
 
   const total = useMemo(() => {
     if (visible.length === positions.length) return undefined;
     const withCost = visible.filter((p) => p.hasCostBasis);
-    const cost = withCost.reduce((acc, p) => acc + p.investedCost, 0);
+    const cost = withCost.reduce((acc, p) => acc + Math.abs(p.investedCost), 0);
+    const gain = withCost.reduce((acc, p) => acc + p.profitLoss, 0);
     return {
       label: `${visible.length} de ${positions.length} ativos`,
       value: visible.reduce((acc, p) => acc + p.netValue, 0),
-      difference: cost > 0 ? (withCost.reduce((acc, p) => acc + p.profitLoss, 0) / cost) * 100 : null,
+      difference: cost > 0 ? (gain / cost) * 100 : null,
+      gain: cost > 0 ? gain : null,
     };
   }, [visible, positions.length]);
 
@@ -386,13 +405,11 @@ function Positions({
           handlers?.onPointerLeave();
         }}
         className={cn(
-          'border-b-2 py-1.5 text-sm transition-colors',
-          isOn
-            ? 'border-[var(--accent)] font-semibold text-[var(--text-primary)]'
-            : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          'h-8 text-[15px] transition-colors',
+          isOn ? 'font-medium text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
         )}
       >
-        {label} <span className="font-normal tabular-nums text-[var(--text-secondary)]">{detail}</span>
+        {label} <span className="font-normal tabular-nums text-[var(--text-tertiary)]">{detail}</span>
       </button>
     );
   };
@@ -464,7 +481,7 @@ function Positions({
       </div>
 
       <PositionBars
-        positions={visible}
+        positions={shown as typeof visible}
         dividends={dividends}
         total={total}
         masked={masked}
@@ -472,8 +489,9 @@ function Positions({
           lit && ((p) => (lit.assetClass ? p.assetClass === lit.assetClass : p.brokerName === lit.brokerName))
         }
       />
+      {more}
       {visible.length === 0 && (
-        <p className="py-8 text-sm text-[var(--text-secondary)]">
+        <p className="py-5 text-sm text-[var(--text-secondary)]">
           Nenhum ativo com esse nome.{' '}
           <button
             type="button"
@@ -648,8 +666,8 @@ function Performance({
         <TipContent
           title={`Desde ${getMonthName(months[0])}, até ${month}`}
           facts={[
-            `${formatBRL(p.receivedSoFar, { masked })} recebidos`,
-            p.received > 0 && `${formatBRL(p.received, { masked })} no mês`,
+            `${formatBRL(p.receivedSoFar, { decimals: 2, masked })} recebidos`,
+            p.received > 0 && `${formatBRL(p.received, { decimals: 2, masked })} no mês`,
             p.reference > 0 && `${percent((p.dividends / p.reference) * 100)} da meta`,
           ]}
           rows={[

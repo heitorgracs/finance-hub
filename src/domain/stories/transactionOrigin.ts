@@ -1,3 +1,4 @@
+import { getPaidFrom } from '../cofrinhoPayments';
 import { isUserSet } from '../ownTransfers';
 import { evaluateRulesForTransaction } from '../rulesEngine';
 import type { FinanceState, Transaction } from '../types';
@@ -25,6 +26,8 @@ export function getTransactionOrigin(state: FinanceState, tx: Transaction): Orig
           ? 'Banco, pela Pluggy'
           : 'Lançado à mão'
   );
+  const paidFrom = getPaidFrom(state, tx);
+  if (paidFrom) say('Pago direto do', `cofrinho ${paidFrom}`);
   const { pluggyOriginal } = tx;
   if (pluggyOriginal && pluggyOriginal.description !== tx.description) say('No banco', pluggyOriginal.description);
 

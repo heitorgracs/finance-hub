@@ -23,7 +23,7 @@ export function OfflineBanner({ savedAt }: { savedAt: string | null }) {
     <div
       role="status"
       data-testid="offline-banner" data-ref="GER-06"
-      className="mb-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-y border-[var(--border-subtle)] py-3 text-sm"
+      className="mb-4 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-y border-[var(--border-subtle)] py-2 text-sm"
     >
       <p className="flex items-baseline gap-3">
         <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-[var(--semantic-warning)]" />
@@ -44,7 +44,7 @@ export function OfflineBanner({ savedAt }: { savedAt: string | null }) {
 export function OfflineScreen() {
   const { trying, retry } = useRetry();
   return (
-    <section data-testid="offline-screen" data-ref="GER-07" className="max-w-2xl py-10">
+    <section data-testid="offline-screen" data-ref="GER-07" className="max-w-2xl py-5">
       <Headline>O servidor está desligado.</Headline>
       <Lead className="mt-3">
         Seus dados continuam salvos neste computador. Para vê-los, rode{' '}

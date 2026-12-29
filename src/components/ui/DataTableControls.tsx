@@ -208,7 +208,7 @@ export interface DropdownMenuItem {
   code?: string;
   testId?: string;
   /** Opens in place of the menu, with a way back. */
-  submenu?: { title: string; items: DropdownMenuItem[] };
+  submenu?: { title: string; items: DropdownMenuItem[]; /** Options, not a list to count. */ isChoice?: boolean };
 }
 
 /** A submenu shows these first; the others open on request and scroll. */
@@ -231,9 +231,10 @@ export function DropdownMenu({
 }: DropdownMenuProps) {
   const [open, setOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
-  const [isSubOpen, setIsSubOpen] = useState(false);
+  /** Label of the row whose submenu is open. */
+  const [subOf, setSubOf] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
-  const submenu = isSubOpen ? rootItems.find((i) => i.submenu)?.submenu : undefined;
+  const submenu = subOf === null ? undefined : rootItems.find((i) => i.label === subOf)?.submenu;
   const hiddenCount = submenu && !showAll ? Math.max(0, submenu.items.length - SUBMENU_ROWS) : 0;
   // Kept between renders: the position is measured again whenever the rows change
   const items = useMemo<DropdownMenuItem[]>(() => submenu
@@ -242,9 +243,9 @@ export function DropdownMenu({
           label: submenu.title,
           icon: <ChevronLeft className="h-4 w-4" />,
           isStrong: true,
-          end: submenu.items.length,
+          end: submenu.isChoice ? undefined : submenu.items.length,
           testId: 'submenu-back',
-          onClick: () => setIsSubOpen(false),
+          onClick: () => setSubOf(null),
         },
         ...submenu.items.slice(0, submenu.items.length - hiddenCount),
         ...(hiddenCount > 0
@@ -276,10 +277,10 @@ export function DropdownMenu({
     if (item.submenu || (submenu && (idx === 0 || isMore))) {
       if (item.submenu) {
         setShowAll(false);
-        setIsSubOpen(true);
+        setSubOf(item.label);
       } else item.onClick();
       // Into the list: its first item. Back: the row it came from. More: the first one revealed
-      setHighlightedIndex(item.submenu ? 1 : isMore ? idx : rootItems.findIndex((i) => i.submenu));
+      setHighlightedIndex(item.submenu ? 1 : isMore ? idx : rootItems.findIndex((i) => i.label === subOf));
       return;
     }
     setOpen(false);
@@ -385,7 +386,7 @@ export function DropdownMenu({
           setOpen((prev) => {
             const next = !prev;
             if (next) {
-              setIsSubOpen(false);
+              setSubOf(null);
               setHighlightedIndex(rootItems.findIndex((i) => !i.disabled && !i.isNote));
             }
             return next;

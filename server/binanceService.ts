@@ -126,23 +126,39 @@ async function assertReadOnly(): Promise<void> {
 
 class KeyTooPowerful extends Error {}
 
+type EarnRow = { asset: string; totalAmount?: string; amount?: string; cumulativeTotalRewards?: string };
+const EARN_PAGE = 100;
+
+/** Every page of a Simple Earn list. */
+async function readEarn(kind: 'flexible' | 'locked'): Promise<EarnRow[]> {
+  const all: EarnRow[] = [];
+  for (let current = 1; ; current += 1) {
+    const { rows = [], total } = await signed<{ rows?: EarnRow[]; total?: number | string }>(
+      `/sapi/v1/simple-earn/${kind}/position`,
+      { size: EARN_PAGE, current }
+    );
+    all.push(...rows);
+    if (rows.length < EARN_PAGE || all.length >= Number(total ?? Infinity)) return all;
+  }
+}
+
 /** Everything held: spot, funding wallet and Simple Earn. One failure stops it, since a partial sum would be wrong. */
 async function readHoldings(): Promise<{ held: Map<string, number>; earned: Map<string, number> }> {
   type Balance = { asset: string; free?: string; locked?: string; freeze?: string; withdrawing?: string };
-  type Earn = { rows?: { asset: string; totalAmount?: string; amount?: string; cumulativeTotalRewards?: string }[] };
   const [account, funding, flexible, locked] = await Promise.all([
     signed<{ balances?: Balance[] }>('/api/v3/account', { omitZeroBalances: 'true' }),
     signed<Balance[]>('/sapi/v1/asset/get-funding-asset', {}, 'POST'),
-    signed<Earn>('/sapi/v1/simple-earn/flexible/position', { size: 100 }),
-    signed<Earn>('/sapi/v1/simple-earn/locked/position', { size: 100 }),
+    readEarn('flexible'),
+    readEarn('locked'),
   ]);
-  const earn = [...(flexible.rows ?? []), ...(locked.rows ?? [])];
+  const earn = [...flexible, ...locked];
   const inEarn = new Set(earn.map((row) => row.asset));
 
   const held = new Map<string, number>();
   const add = (asset: string, ...parts: (string | undefined)[]) => {
     const amount = parts.reduce((sum, part) => sum + (Number(part) || 0), 0);
-    if (amount > 0) held.set(asset, (held.get(asset) ?? 0) + amount);
+    // 15 digits keep any quantity whole and drop what adding decimals leaves behind
+    if (amount > 0) held.set(asset, Number(((held.get(asset) ?? 0) + amount).toPrecision(15)));
   };
   for (const b of account.balances ?? []) {
     // "LDUSDC" is the receipt of the USDC already counted in Simple Earn
@@ -341,7 +357,7 @@ async function read(state: FinanceState): Promise<BinanceSnapshot> {
   const knownCost = (asset: string, quantity: number) => {
     if (asset === 'BRL') return 1;
     const before = previous.get(asset);
-    return before && before.averagePrice > 0 && Math.abs(before.quantity - quantity) < 1e-8 ? before.averagePrice : 0;
+    return before && before.averagePrice > 0 && Math.abs(before.quantity / quantity - 1) < 1e-9 ? before.averagePrice : 0;
   };
   const unknown = kept.filter((p) => !knownCost(p.asset, p.quantity)).map((p) => p.asset);
   let exchanges: Map<string, Exchange[]> | null = new Map();

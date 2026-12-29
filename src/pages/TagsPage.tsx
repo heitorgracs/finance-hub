@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ChevronDown, Pencil, Plus, Tags, Trash2 } from 'lucide-react';
 import { useExplain } from '../components/budget/useExplain';
+import { DayTags } from '../components/setup/DayTags';
 import { TagEditor } from '../components/settings/TagEditor';
 import { Button } from '../components/ui/DataTableControls';
 import { TipContent, useHoverTip } from '../components/ui/HoverTip';
@@ -43,6 +44,7 @@ export function TagsPage() {
   const { hide } = useHoverTip();
   const explain = useExplain();
   const [search, setSearch] = useState('');
+  const [isSorting, setSorting] = useState(false);
   const [idleOpen, setIdleOpen] = useState(false);
   const [active, setActive] = useState<string | null>(null);
   const [editor, setEditor] = useState<{ open: boolean; tag: Tag | null }>({ open: false, tag: null });
@@ -100,6 +102,8 @@ export function TagsPage() {
     );
   };
 
+  if (isSorting) return <DayTags onClose={() => setSorting(false)} />;
+
   return (
     <div>
       <PageHeader
@@ -122,8 +126,13 @@ export function TagsPage() {
                 className="fh-input h-10 w-full px-4 text-sm sm:w-72"
               />
             )}
+            {state.transactions.length > 0 && (
+              <Button className="ml-auto" leftIcon={<Tags className="h-4 w-4" />} onClick={() => setSorting(true)} data-testid="sort-tags-btn" data-ref="TAG-08">
+                Conferir as tags
+              </Button>
+            )}
             <Button
-              className="ml-auto"
+              className={state.transactions.length > 0 ? undefined : 'ml-auto'}
               leftIcon={<Plus className="h-4 w-4" />}
               onClick={() => setEditor({ open: true, tag: null })}
               data-testid="add-tag-btn" data-ref="TAG-03"
@@ -135,7 +144,7 @@ export function TagsPage() {
       />
 
       {shownGroups.map((group) => (
-        <section key={group.id} data-ref="TAG-05" aria-labelledby={`tags-${group.id}`} className="mt-9">
+        <section key={group.id} data-ref="TAG-05" aria-labelledby={`tags-${group.id}`} className="mt-6">
           <div className="flex items-baseline justify-between gap-6 border-b border-[var(--border-subtle)] pb-3">
             <h2 id={`tags-${group.id}`} className="text-lg font-medium text-[var(--text-primary)]">
               {group.label}
@@ -159,7 +168,7 @@ export function TagsPage() {
                 <button
                   type="button"
                   aria-label={`${row.tag?.name ?? 'Sem tag'}: ${formatBRL(row.amount, { masked })}. Ver lançamentos`}
-                  className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 rounded-[8px] py-3 text-left sm:grid-cols-[minmax(130px,210px)_minmax(0,1fr)_130px] sm:gap-x-7"
+                  className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 rounded-[8px] py-[7px] text-left sm:grid-cols-[minmax(130px,210px)_minmax(0,1fr)_130px] sm:gap-x-7"
                   {...explain(row.key, () => rowTip(group, row), {
                     onActive: setActive,
                     action: () =>
@@ -197,13 +206,13 @@ export function TagsPage() {
       ))}
 
       {shownIdle.length > 0 && (
-        <section data-ref="TAG-06" className="mt-9 border-t border-[var(--border-subtle)]">
+        <section data-ref="TAG-06" className="mt-6 border-t border-[var(--border-subtle)]">
           <button
             type="button"
             data-testid="idle-tags-toggle"
             aria-expanded={showIdle}
             onClick={() => setIdleOpen(!showIdle)}
-            className="flex w-full items-baseline gap-4 rounded-[8px] py-4 text-left text-sm text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+            className="flex w-full items-baseline gap-4 rounded-[8px] py-3 text-left text-sm text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
           >
             <span className="shrink-0 text-base text-[var(--text-primary)]">
               {describeIdleTags(shownIdle.length, selectedMonth)}
@@ -236,7 +245,7 @@ export function TagsPage() {
       )}
 
       {query !== '' && shownGroups.length === 0 && shownIdle.length === 0 && (
-        <p className="mt-9 text-base text-[var(--text-secondary)]">Nenhuma tag com esse nome.</p>
+        <p className="mt-6 text-base text-[var(--text-secondary)]">Nenhuma tag com esse nome.</p>
       )}
 
       <TagEditor

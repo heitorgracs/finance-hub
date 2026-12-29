@@ -1,6 +1,7 @@
 import type { B3Position, FinanceState } from '../src/domain/types.ts';
 import { round2 } from '../src/domain/calculations.ts';
 import { todayIso } from '../src/domain/localDate.ts';
+import { fetchPublicJson } from './publicFetch.ts';
 
 export interface Quote {
   price: number;
@@ -23,13 +24,14 @@ export function hasExchangeQuote(p: Pick<B3Position, 'ticker' | 'assetClass'>): 
 
 async function fetchYahooQuote(ticker: string): Promise<Quote | null> {
   try {
-    const res = await fetch(
+    const answer = await fetchPublicJson(
+      'yahoo',
       `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(`${ticker}.SA`)}?range=3mo&interval=1d`,
-      { headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' }, signal: AbortSignal.timeout(6000) }
+      { headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' }, timeoutMs: 6000 }
     );
-    if (!res.ok) return null;
+    if (!answer) return null;
     const result = (
-      (await res.json()) as {
+      answer as {
         chart?: {
           result?: {
             meta?: { currency?: string; longName?: string; regularMarketPrice?: number; regularMarketTime?: number };
@@ -57,6 +59,40 @@ async function fetchYahooQuote(ticker: string): Promise<Quote | null> {
   } catch {
     return null;
   }
+}
+
+export interface OfficialRate {
+  date: string;
+  /** Reais for one unit. */
+  rate: number;
+}
+/** Closing rates by currency, oldest first. */
+export type OfficialRates = ReadonlyMap<string, OfficialRate[]>;
+
+/** PTAX of the Central Bank (closing, sale). Currencies it does not quote, or without an answer, are left out. */
+export async function fetchOfficialRates(currencies: Iterable<string>, since: string): Promise<OfficialRates> {
+  const day = (iso: string) => `'${iso.slice(5, 7)}-${iso.slice(8, 10)}-${iso.slice(0, 4)}'`;
+  const answers = await Promise.all(
+    [...new Set(currencies)].filter((code) => /^[A-Z]{3}$/.test(code)).map(async (code): Promise<[string, OfficialRate[]]> => {
+      try {
+        const answer = await fetchPublicJson(
+          'banco central',
+          'https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata/CotacaoMoedaPeriodo(moeda=@m,dataInicial=@i,dataFinalCotacao=@f)' +
+            `?@m='${code}'&@i=${day(since)}&@f=${day(todayIso())}&$format=json&$filter=${encodeURIComponent("tipoBoletim eq 'Fechamento'")}`,
+          { headers: { Accept: 'application/json' }, timeoutMs: 8000 }
+        );
+        if (!answer) return [code, []];
+        const { value } = answer as { value?: { cotacaoVenda?: number; dataHoraCotacao?: string }[] };
+        const rates = (Array.isArray(value) ? value : []).flatMap(({ cotacaoVenda: rate, dataHoraCotacao: at }) =>
+          typeof rate === 'number' && rate > 0 && at ? [{ date: at.slice(0, 10), rate }] : []
+        );
+        return [code, rates.sort((a, b) => a.date.localeCompare(b.date))];
+      } catch {
+        return [code, []];
+      }
+    })
+  );
+  return new Map(answers.filter(([, rates]) => rates.length > 0));
 }
 
 type QuoteSource = (ticker: string) => Promise<Quote | null>;
@@ -91,21 +127,21 @@ export function applyLatestQuotes(
   );
   const savedCloses = new Map(previous.map((p) => [p.ticker.toUpperCase(), p.closes]));
   const savedNames = new Map(previous.map((p) => [p.ticker.toUpperCase(), p.companyName]));
-  const missing: string[] = [];
-  const odd: string[] = [];
+  const missing = new Set<string>();
+  const odd = new Set<string>();
 
   const b3Positions = state.b3Positions.map((position) => {
-    if (!hasExchangeQuote(position) || position.quantity <= 0) return position;
+    if (!hasExchangeQuote(position) || position.foreign || position.quantity === 0) return position;
     const ticker = position.ticker.trim().toUpperCase();
     const fresh = quotes.get(ticker);
     const closes = fresh?.closes ?? savedCloses.get(ticker) ?? position.closes;
     const companyName = fresh?.companyName ?? savedNames.get(ticker) ?? position.companyName;
     const p = { ...position, ...(closes ? { closes } : {}), ...(companyName ? { companyName } : {}) };
-    if (!fresh) missing.push(p.ticker);
+    if (!fresh) missing.add(p.ticker);
     const quote = fresh ?? saved.get(ticker);
     if (!quote || quote.date < p.valuationDate.slice(0, 10)) return p;
     if (p.currentPrice > 0 && Math.abs(quote.price / p.currentPrice - 1) > MAX_CHANGE) {
-      odd.push(p.ticker);
+      odd.add(p.ticker);
       return p;
     }
     const value = round2(p.quantity * quote.price);
@@ -122,9 +158,9 @@ export function applyLatestQuotes(
   return {
     state: { ...state, b3Positions },
     warnings: [
-      ...(missing.length > 0 ? [`O Yahoo não respondeu por ${missing.join(', ')}. Ficou o preço mais recente que havia.`] : []),
-      ...(odd.length > 0
-        ? [`O preço de ${odd.join(', ')} no Yahoo está muito diferente do da corretora. Ficou o da corretora.`]
+      ...(missing.size > 0 ? [`O Yahoo não respondeu por ${[...missing].join(', ')}. Ficou o preço mais recente que havia.`] : []),
+      ...(odd.size > 0
+        ? [`O preço de ${[...odd].join(', ')} no Yahoo está muito diferente do da corretora. Ficou o da corretora.`]
         : []),
     ],
   };

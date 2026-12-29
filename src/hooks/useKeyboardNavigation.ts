@@ -3,15 +3,15 @@ import type { RouteId } from '../domain/types';
 
 export const SIDEBAR_ROUTES: readonly RouteId[] = [
   'home',
+  'habits',
   'transactions',
-  'budget',
   'accounts',
   'invoices',
   'investments',
-  'debts',
-  'tags',
-  'settings',
   'yields',
+  'path',
+  'budget',
+  'settings',
 ];
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -29,7 +29,7 @@ function hasOpenModal(): boolean {
 
 function getRouteForDigit(event: KeyboardEvent): RouteId | null {
   if (event.key === '0' || event.code === 'Digit0') {
-    return 'yields';
+    return 'settings';
   }
   if (/^[1-9]$/.test(event.key)) {
     return SIDEBAR_ROUTES[Number(event.key) - 1] ?? null;
@@ -76,10 +76,10 @@ export function useKeyboardNavigation({
     const handleMouseUp = (event: MouseEvent) => {
       if (event.button === 3) {
         event.preventDefault();
-        onBack();
+        if (!hasOpenModal()) onBack();
       } else if (event.button === 4) {
         event.preventDefault();
-        onForward();
+        if (!hasOpenModal()) onForward();
       }
     };
 
@@ -98,6 +98,12 @@ export function useKeyboardNavigation({
       if (event.altKey && !event.shiftKey && event.code === 'KeyM') {
         event.preventDefault();
         onToggleReference();
+        return;
+      }
+
+      // With a window open the screen stays: not even the browser goes back, which would lose what was typed
+      if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight') && hasOpenModal()) {
+        event.preventDefault();
         return;
       }
 
@@ -120,7 +126,7 @@ export function useKeyboardNavigation({
       // Alt + 1..9 / 0 -> Jump to sidebar route
       const targetRoute = getRouteForDigit(event);
       if (targetRoute) {
-        if (event.altKey && !event.shiftKey) {
+        if (event.altKey && !event.shiftKey && !hasOpenModal()) {
           event.preventDefault();
           onNavigate(targetRoute);
           return;

@@ -1,10 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { motion } from 'motion/react';
 import { AllocationSettings } from '../components/settings/AllocationSettings';
 import { PreferenceSettings } from '../components/settings/PreferenceSettings';
 import { RuleSettings } from '../components/settings/RuleSettings';
 import { SETTINGS_TAB_EVENT, clearRequestedSettingsTab, getRequestedSettingsTab, type SettingsTab } from '../components/settings/tabRequest';
-import { SPRING_SNAPPY } from '../components/ui/MotionPrimitives';
 import { PageHeader } from '../components/ui/PageHeader';
 import { getAllocationHeadline } from '../domain/stories/budget';
 import type { FinanceState } from '../domain/types';
@@ -51,7 +49,7 @@ export function SettingsPage() {
     <div>
       <PageHeader title="Configurações" code="CFG" headline={getHeadline(tab, state)} />
 
-      <div role="tablist" aria-label="Seções de Configurações" data-ref="CFG-03" className="-ml-3.5 mb-9 mt-6 flex flex-wrap gap-1">
+      <div role="tablist" aria-label="Seções de Configurações" data-ref="CFG-03" className="mb-4 mt-5 flex flex-wrap gap-x-6">
         {TABS.map(({ id, label }) => (
           <button
             key={id}
@@ -61,20 +59,13 @@ export function SettingsPage() {
             data-testid={`settings-tab-${id}`}
             onClick={() => setTab(id)}
             className={cn(
-              'relative h-10 whitespace-nowrap rounded-full px-3.5 text-base transition-colors',
+              'h-8 whitespace-nowrap text-[15px] transition-colors',
               tab === id
                 ? 'font-medium text-[var(--text-primary)]'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             )}
           >
-            {tab === id && (
-              <motion.span
-                layoutId="settings-tab"
-                transition={SPRING_SNAPPY}
-                className="absolute inset-0 rounded-full bg-[var(--bg-elevated)]"
-              />
-            )}
-            <span className="relative">{label}</span>
+            {label}
           </button>
         ))}
       </div>

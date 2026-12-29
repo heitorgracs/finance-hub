@@ -1,8 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, useReducedMotion } from 'motion/react';
-import { GUIDE } from '../../domain/stories/guide';
-import type { RouteId } from '../../domain/types';
+import type { GuideStep } from '../../domain/stories/guide';
 import { Button } from '../ui/DataTableControls';
 import { EASE_OUT_EXPO } from '../ui/MotionPrimitives';
 
@@ -28,10 +27,10 @@ const findRef = (refs: string[]): HTMLElement | null => {
 };
 
 /** Points at the elements of the open screen, one at a time. Mounted only while it is open. */
-export function ScreenGuide({ route, onClose }: { route: RouteId; onClose: () => void }) {
+export function ScreenGuide({ guide, onClose }: { guide: GuideStep[]; onClose: () => void }) {
   const reduced = useReducedMotion();
   // An element may be missing, such as the cards of somebody who has none
-  const steps = useMemo(() => GUIDE[route].filter((step) => findRef(step.refs)), [route]);
+  const steps = useMemo(() => guide.filter((step) => findRef(step.refs)), [guide]);
   const [index, setIndex] = useState(0);
   const [box, setBox] = useState<Box | null>(null);
   const [cardHeight, setCardHeight] = useState(190);

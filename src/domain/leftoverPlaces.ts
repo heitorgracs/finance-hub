@@ -2,6 +2,7 @@ import { round2 } from './calculations';
 import type { MoneyFlow } from './moneyFlow';
 import { describeSharePayment, isShareIncome } from './outsideIncome';
 import { getBankCashEffect } from './reconciliation';
+import { getTransactionsByAccount } from './stateCache';
 import type { FinanceState, FinancialAccount } from './types';
 
 export interface AccountChange {
@@ -49,8 +50,8 @@ export function getLeftoverPlaces(
     let dividends = 0;
     const tickers = new Set<string>();
     const transactionIds: string[] = [];
-    for (const tx of state.transactions) {
-      if (tx.accountId !== account.id || tx.date.slice(0, 7) < flow.from) continue;
+    for (const tx of getTransactionsByAccount(state).get(account.id) ?? []) {
+      if (tx.date.slice(0, 7) < flow.from) continue;
       const cash = getBankCashEffect(tx);
       if (tx.date.slice(0, 10) <= today) since += cash;
       if (cash === 0 || !isInside(tx.date)) continue;

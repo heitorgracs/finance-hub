@@ -3,17 +3,21 @@ import {
   getBucketProgress,
   getCofrinhoIncomeYieldItems,
   getCofrinhoMovement,
+  getCofrinhoMoves,
+  getCovered,
   getMonthlySummary,
   getMonthShortLabel,
+  getMonthTransactions,
+  getMovementsById,
   getNetWorthSnapshot,
-  getTransactionEffectiveMonth,
   createIncomePartResolver,
   round2,
   shiftMonth,
 } from './calculations';
 import { todayIso } from './localDate';
-import { findOrphanTransferHalves, pairOwnTransfers } from './ownTransfers';
+import { findOrphanTransferHalves, getOwnTransferPairs } from './ownTransfers';
 import { getCashReconciliation } from './reconciliation';
+import { createPicker } from './stateCache';
 import type { FinanceState, FinancialAccount, PluggyItemConnection, Transaction } from './types';
 
 export interface AuditCheck {
@@ -65,6 +69,23 @@ interface RawTotals {
   yieldIncome: number;
 }
 
+/** The same withdrawal pays its expenses in order, until it runs out: what the earlier ones took. */
+function getPaidBefore(state: FinanceState): Map<Transaction, number> {
+  const before = new Map<Transaction, number>();
+  const paid = new Map<string, number>();
+  for (const tx of getCovered(state)) {
+    const taken = paid.get(tx.coveredBy!) ?? 0;
+    before.set(tx, taken);
+    if (tx.type === 'EXPENSE') paid.set(tx.coveredBy!, taken + tx.amount);
+  }
+  return before;
+}
+
+const pickWithoutAccount = createPicker((_state: FinanceState, accounts: FinancialAccount[]) => {
+  const accountIds = new Set(accounts.map((a) => a.id));
+  return (tx) => !accountIds.has(tx.accountId);
+});
+
 /**
  * Totals read straight from the transactions. Written apart from calculations.ts on purpose:
  * sharing its classification would compare the reports with themselves.
@@ -81,26 +102,14 @@ function getRawTotals(state: FinanceState, month: string, today: string): RawTot
     yieldIncome: 0,
   };
 
-  const withdrawals = new Map(state.transactions.map((tx) => [tx.id, tx]));
+  const paidBefore = getPaidBefore(state);
   const coverOf = (tx: Transaction) => {
-    const source = tx.coveredBy ? withdrawals.get(tx.coveredBy) : undefined;
-    const movement = source && getCofrinhoMovement(source);
+    const movement = tx.coveredBy ? getMovementsById(state).get(tx.coveredBy) : undefined;
     if (!movement || movement.flow >= 0 || !resolveCofrinho(movement.rawName)?.excludeFromTotals) return 0;
-    // The same withdrawal pays its expenses in order, until it runs out
-    const before = state.transactions
-      .slice(0, state.transactions.indexOf(tx))
-      .filter((t) => t.type === 'EXPENSE' && t.coveredBy === tx.coveredBy)
-      .reduce((total, t) => total + t.amount, 0);
-    return Math.max(0, Math.min(tx.amount, -movement.flow - before));
+    return Math.max(0, Math.min(tx.amount, -movement.flow - (paidBefore.get(tx) ?? 0)));
   };
 
-  for (const tx of state.transactions) {
-    const effectiveMonth = getTransactionEffectiveMonth(
-      tx,
-      state.preferences.creditCardReferenceMode
-    );
-    if (effectiveMonth !== month || tx.isHiddenFromReports) continue;
-
+  for (const tx of getMonthTransactions(state, month, { includeInternal: true })) {
     const movement = getCofrinhoMovement(tx);
     if (movement) {
       const cofrinho = resolveCofrinho(movement.rawName);
@@ -152,9 +161,8 @@ export interface PairableTransfer {
  * same matching as the sync, so both always agree on what a transfer is.
  */
 export function findPairableTransfers(state: FinanceState): PairableTransfer[] {
-  const accountById = new Map(state.accounts.map((a) => [a.id, a]));
-  return pairOwnTransfers(state.transactions, accountById, state)
-    .pairs.filter((pair) => !(pair.out.isInternalTransfer && pair.in.isInternalTransfer))
+  return getOwnTransferPairs(state)
+    .filter((pair) => !(pair.out.isInternalTransfer && pair.in.isInternalTransfer))
     .map((pair) => ({ outgoing: pair.out, incoming: pair.in }));
 }
 
@@ -282,7 +290,7 @@ export function runAccountingAudit(
 
   checkMonths(
     3,
-    'Início igual ao Orçamento',
+    'Mês igual aos Limites',
     'As duas telas mostram os mesmos valores.',
     ({ raw, summary, budget }) => [
       [budget.actualIncome, summary.receitas],
@@ -445,18 +453,15 @@ export function runAccountingAudit(
   } else if (hasDemo && !hasPluggy) {
     skip(11, originTitle, 'Os dados atuais são de demonstração.');
   } else {
-    const accountIds = new Set(state.accounts.map((a) => a.id));
-    const orphans = state.transactions.filter((tx) => !accountIds.has(tx.accountId));
+    const orphans = pickWithoutAccount(state, state.accounts);
     // Only a note: a cofrinho that was emptied and closed is legitimately not registered.
     const resolveCofrinho = createCofrinhoResolver(cofrinhos);
     const unregistered = new Set(
       cofrinhos.length === 0
         ? []
-        : state.transactions
-            .filter((tx) => months.includes(tx.date.slice(0, 7)))
-            .map(getCofrinhoMovement)
-            .filter((m) => m !== null && !resolveCofrinho(m.rawName))
-            .map((m) => m?.rawName || 'sem nome')
+        : getCofrinhoMoves(state)
+            .filter(({ tx, movement }) => months.includes(tx.date.slice(0, 7)) && !resolveCofrinho(movement.rawName))
+            .map(({ movement }) => movement.rawName || 'sem nome')
     );
     checkOnce(
       11,

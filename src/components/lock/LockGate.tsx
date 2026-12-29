@@ -21,9 +21,9 @@ function Screen({ code, title, text, children }: { code: string; title: string; 
           <Logo className="h-[22px] w-auto shrink-0" />
           Finance Hub
         </p>
-        <div className="max-w-3xl py-10">
+        <div className="max-w-3xl py-5">
           <Headline as="h1">{title}</Headline>
-          <Lead className="mb-8 mt-3">{text}</Lead>
+          <Lead className="mb-5 mt-3">{text}</Lead>
           {children}
         </div>
       </div>
@@ -31,14 +31,11 @@ function Screen({ code, title, text, children }: { code: string; title: string; 
   );
 }
 
-const LATER = 'finance_hub_password_later';
-
 /** Stays in front of the whole app: behind it, nothing was read yet. */
 export function LockGate({ children }: { children: React.ReactNode }) {
   const lock = useLock();
   const [code, setCode] = useState<string | null>(null);
   const [isRecovering, setIsRecovering] = useState(false);
-  const [isLater, setIsLater] = useState(() => window.sessionStorage.getItem(LATER) === '1');
   const state = lock?.state;
 
   useEffect(() => {
@@ -91,8 +88,8 @@ export function LockGate({ children }: { children: React.ReactNode }) {
       </Screen>
     );
   }
-  // Whoever already used the app before there was a password sees this once each time it opens
-  if (state === 'NONE' && (lock.isAsking || (lock.hasData && !isLater))) {
+  // Optional: only for whoever asks for it in the settings
+  if (state === 'NONE' && lock.isAsking) {
     return (
       <Screen
         code="GER-21.a"
@@ -111,11 +108,7 @@ export function LockGate({ children }: { children: React.ReactNode }) {
         >
           <Button
             variant="ghost"
-            onClick={() => {
-              window.sessionStorage.setItem(LATER, '1');
-              setIsLater(true);
-              stopAsking();
-            }}
+            onClick={stopAsking}
             data-testid="password-later"
           >
             Agora não

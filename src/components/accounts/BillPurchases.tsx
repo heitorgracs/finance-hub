@@ -18,9 +18,9 @@ export function BillPurchases({ bill, includeIgnored, onToggleIgnored }: BillPur
   );
 
   return (
-    <div data-ref="FAT-05.b" className="pb-6 pt-1 sm:pl-[44px]">
+    <div data-ref="FAT-05.b" className="pb-4 pt-1 sm:pl-[44px]">
       {shown.length === 0 ? (
-        <p className="py-3 text-sm text-[var(--text-secondary)]">Nenhuma compra nesta fatura.</p>
+        <p className="py-[7px] text-sm text-[var(--text-secondary)]">Nenhuma compra nesta fatura.</p>
       ) : (
         <table className="w-full table-fixed text-left text-sm">
           {/* The hidden header gives the columns no width */}
@@ -82,7 +82,7 @@ export function BillPurchases({ bill, includeIgnored, onToggleIgnored }: BillPur
                       tx.type === 'INCOME' && !ignored && 'text-[var(--semantic-income)]'
                     )}
                   >
-                    {formatBRL(tx.type === 'INCOME' ? -tx.amount : tx.amount, { masked })}
+                    {formatBRL(tx.type === 'INCOME' ? -tx.amount : tx.amount, { decimals: 2, masked })}
                   </td>
                 </tr>
               );
@@ -114,7 +114,7 @@ export function BillPurchases({ bill, includeIgnored, onToggleIgnored }: BillPur
                 )}
               />
             </span>
-            Mostrar {bill.ignoredCount} fora da soma, {formatBRL(bill.ignoredAmount, { masked })}
+            Mostrar {bill.ignoredCount} fora da soma, {formatBRL(bill.ignoredAmount, { decimals: 2, masked })}
           </button>
         ) : (
           <span />

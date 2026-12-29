@@ -1,5 +1,18 @@
 [
   {
+    "version": "1.3.0",
+    "date": "2026-12-29",
+    "items": [
+      "Primeiros passos refeitos: cada resposta monta uma parte do diagrama do seu mês, até ele aparecer inteiro no fim",
+      "Caminho: diga o que você quer comprar, guardar ou quitar e veja quando chega lá",
+      "Telas novas: Dia a dia, Hábitos, Contas fixas e Combinado do mês",
+      "Menu na ordem do agora ao plano, com as páginas dentro de cada item",
+      "Transações, Faturas, Dívidas e Investimentos refeitas, e todas as telas com menos rolagem",
+      "A comparação com o mês anterior mostra quanto cada gasto subiu ou caiu",
+      "A senha do app agora é opcional; quem já tem uma continua com ela"
+    ]
+  },
+  {
     "version": "1.2.0",
     "date": "2026-12-26",
     "items": [

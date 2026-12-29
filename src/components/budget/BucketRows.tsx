@@ -123,7 +123,7 @@ export function BucketRow({
         type="button"
         data-testid={`bucket-tx-link-${bucket.id}`}
         aria-label={`${bucket.name}: ${formatBRL(item.actualAmount, { masked })} de ${formatBRL(item.targetAmount, { masked })}, ${status.text}${status.amount === null ? '' : ` ${formatBRL(status.amount, { masked })}`}. Ver lançamentos`}
-        className={cn(COLUMNS, 'min-w-0 flex-1 rounded-[8px] py-3.5')}
+        className={cn(COLUMNS, 'min-w-0 flex-1 rounded-[8px] py-2')}
         {...explain(bucket.id)}
       >
         <span className="flex min-w-0 items-center gap-2.5">
@@ -212,7 +212,7 @@ export function UnassignedRow({
         type="button"
         data-testid="budget-unassigned-row" data-ref="ORC-03.c"
         aria-label={`Sem meta: ${formatBRL(amount, { masked })}. Ver lançamentos`}
-        className={cn(COLUMNS, 'min-w-0 flex-1 rounded-[8px] py-3.5')}
+        className={cn(COLUMNS, 'min-w-0 flex-1 rounded-[8px] py-2')}
         {...explain('none')}
       >
         <span className="flex min-w-0 items-center gap-2.5">

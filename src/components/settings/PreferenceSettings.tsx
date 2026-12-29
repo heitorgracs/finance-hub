@@ -13,6 +13,7 @@ import { InlineSelect } from '../ui/InlineSelect';
 import { AccountingAuditCard } from './AccountingAuditCard';
 import { AppVersionSettings } from './AppVersionSettings';
 import { PasswordSettings } from './PasswordSettings';
+import { StyleChoices } from './StyleChoices';
 import { FormRow, FormSection, Switch } from './FormSection';
 
 const CATEGORY_LABELS: Record<PluggyItemConnection['category'], string> = {
@@ -39,7 +40,6 @@ const CARD_MODES: { value: CreditCardReferenceMode; title: string; note: string;
     testId: 'cc-mode-invoice',
   },
 ];
-const DAYS = Array.from({ length: 28 }, (_, i) => ({ value: String(i + 1), label: `Dia ${i + 1}` }));
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export function PreferenceSettings() {
@@ -69,6 +69,8 @@ export function PreferenceSettings() {
   const isEncrypted = useLock()?.state === 'OPEN';
   const deleted = state.deletedPluggyTransactionIds?.length ?? 0;
   const memory = state.merchantMemory?.length ?? 0;
+  /** Left halfway: a review would drop the answers already given. */
+  const isSetupOpen = state.setup === 'LATER' || state.setup === 'PENDING';
 
   const [name, setName] = useState(preferences.userName);
   useEffect(() => setName(preferences.userName), [preferences.userName]);
@@ -118,7 +120,7 @@ export function PreferenceSettings() {
             )}
           </FormRow>
         ))}
-        <div className="space-y-4 py-4">
+        <div className="space-y-4 py-3">
           <Button loading={isSyncing} onClick={() => void syncAll()} data-testid="settings-sync-all-btn">
             Sincronizar tudo
           </Button>
@@ -127,38 +129,27 @@ export function PreferenceSettings() {
       </FormSection>
 
       {state.transactions.length > 0 && (
-        <FormSection title="Pré-configuração" data-ref="CFG-20" note="Cofrinhos, renda, tags, contas fixas e limites, com sugestões.">
-          <div className="py-4">
+        <FormSection title="Primeiros passos" data-ref="CFG-20" note="Cofrinhos, renda, tags, contas fixas e limites, com sugestões.">
+          <div className="py-3">
             <Button
               data-testid="settings-open-setup"
               onClick={() => {
-                setSetupStatus('REVIEW');
+                setSetupStatus(isSetupOpen ? 'PENDING' : 'REVIEW');
                 setActiveRoute('home');
               }}
             >
-              Rever as sugestões
+              {isSetupOpen ? 'Continuar de onde parou' : 'Rever as sugestões'}
             </Button>
           </div>
         </FormSection>
       )}
 
-      <FormSection title="Mês e cartões" data-ref="CFG-13">
-        <FormRow label="Dia em que o mês começa">
-          <InlineSelect
-            size="md"
-            ariaLabel="Início do mês financeiro"
-            value={String(preferences.financialMonthStartDay)}
-            onChange={(value) => {
-              updatePreferences({ financialMonthStartDay: Number(value) });
-              pushToast({ title: `Mês financeiro inicia no dia ${value}`, variant: 'info' });
-            }}
-            data-testid="financial-month-start-select"
-            className="w-32"
-            menuMinWidth={128}
-            options={DAYS}
-          />
-        </FormRow>
-        <div className="py-4">
+      <FormSection title="Do seu jeito" data-ref="CFG-24" note="Arredondar vale para os totais. Cada lançamento mantém os centavos.">
+        <StyleChoices values={preferences} onChange={updatePreferences} />
+      </FormSection>
+
+      <FormSection title="Cartões" data-ref="CFG-13">
+        <div className="py-3">
           <p className="text-base text-[var(--text-primary)]" id="card-mode-label">
             Compra no cartão entra
           </p>
@@ -177,7 +168,7 @@ export function PreferenceSettings() {
                     updatePreferences({ creditCardReferenceMode: option.value });
                     pushToast({
                       title: `Compras no cartão entram ${option.title.toLowerCase()}`,
-                      description: 'Início, Orçamento e Transações já foram recalculados.',
+                      description: 'Mês, Limites e Transações já foram recalculados.',
                       variant: 'info',
                     });
                   }}
@@ -283,7 +274,7 @@ export function PreferenceSettings() {
                 : `Cada alteração é salva em ${isEncrypted ? ENCRYPTED_FILE : DATABASE_FILE}, neste computador.`
               : isDemo
                 ? 'A demonstração não lê nem grava nele.'
-                : `As alterações ficam só neste navegador. Para ligar, rode ${START_COMMAND}.`
+                : `O que você mudar agora não será salvo. Para ligar, rode ${START_COMMAND}.`
           }
         />
         <StatusRow
@@ -343,7 +334,7 @@ export function PreferenceSettings() {
           note={b3ImportLogs.length > 0 ? undefined : 'A importação fica em Investimentos.'}
         />
         {b3ImportLogs.slice(0, 5).map((log) => (
-          <div key={log.id} className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 py-3 text-sm">
+          <div key={log.id} className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 py-[7px] text-sm">
             <span className="min-w-0 break-all text-[var(--text-primary)]">{log.filename}</span>
             <span className="text-[var(--text-secondary)] tabular-nums">
               {log.reportType} · {plural(log.positionsMerged, 'posição', 'posições')} ·{' '}

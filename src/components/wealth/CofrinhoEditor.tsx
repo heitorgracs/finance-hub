@@ -129,7 +129,7 @@ export function CofrinhoEditor({ cofrinho, snapshot, onClose }: CofrinhoEditorPr
       title={cofrinho?.name ?? 'Cofrinho'}
       subtitle={
         isReported
-          ? `${formatBRL(cofrinho?.currentBalance ?? 0, { masked })}, informado pelo banco${
+          ? `${formatBRL(cofrinho?.currentBalance ?? 0, { decimals: 2, masked })}, informado pelo banco${
               cofrinho?.lastUpdatedDate ? ` em ${formatDateBR(cofrinho.lastUpdatedDate)}` : ''
             }.`
           : snapshot?.pluggyReserveId
@@ -208,13 +208,13 @@ export function CofrinhoEditor({ cofrinho, snapshot, onClose }: CofrinhoEditorPr
           <div className="space-y-2 text-sm text-[var(--text-secondary)]" data-testid="cofrinho-join-summary">
             {succession && (
               <p>
-                Em {formatDateBR(succession.date)}, {formatBRL(succession.amount, { masked })} saíram de {kept.name} e
+                Em {formatDateBR(succession.date)}, {formatBRL(succession.amount, { decimals: 2, masked })} saíram de {kept.name} e
                 entraram em {cofrinho.name}.
               </p>
             )}
             <p>
               Fica um cofrinho só: {cofrinho.name}, com{' '}
-              {formatBRL(cofrinho.currentBalance ?? 0, { masked })} e o histórico dos dois.
+              {formatBRL(cofrinho.currentBalance ?? 0, { decimals: 2, masked })} e o histórico dos dois.
             </p>
             <p>
               Continua valendo o que você definiu em {kept.name}:{' '}
@@ -222,8 +222,8 @@ export function CofrinhoEditor({ cofrinho, snapshot, onClose }: CofrinhoEditorPr
                 kept.excludeFromTotals
                   ? `${kept.ownerLabel || 'de outra pessoa'}, fora das suas somas`
                   : kept.purpose === 'SAVINGS'
-                    ? 'dinheiro guardado'
-                    : 'investimento',
+                    ? 'fora dos Limites'
+                    : 'conta na meta de investimento',
                 kept.rateLabel && `taxa de ${kept.rateLabel}`,
               ]
                 .filter(Boolean)
@@ -361,8 +361,8 @@ export function CofrinhoEditor({ cofrinho, snapshot, onClose }: CofrinhoEditorPr
           {!formExclude && (
             <div className="space-y-1.5" data-testid="cofrinho-purpose">
               <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
-                <span>Este cofrinho é</span>
-                <InfoTooltip content="Investimento conta em Liberdade Financeira. Dinheiro guardado é reserva do dia a dia e aparece separado, como Guardado." />
+                <span>Conta na meta de investimento?</span>
+                <InfoTooltip content="Muda só os Limites. Em Mês, todo cofrinho seu aparece como Guardado." />
               </div>
               <SegmentedControl<CofrinhoPurpose>
                 layoutId="cofrinho-purpose"
@@ -371,8 +371,8 @@ export function CofrinhoEditor({ cofrinho, snapshot, onClose }: CofrinhoEditorPr
                 value={formPurpose}
                 onChange={setFormPurpose}
                 options={[
-                  { value: 'INVESTMENT', label: 'Investimento' },
-                  { value: 'SAVINGS', label: 'Dinheiro guardado' },
+                  { value: 'INVESTMENT', label: 'Conta' },
+                  { value: 'SAVINGS', label: 'Não conta' },
                 ]}
               />
             </div>

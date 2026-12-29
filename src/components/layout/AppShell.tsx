@@ -1,9 +1,13 @@
 import React, { useCallback, useLayoutEffect, useMemo, useState } from 'react';
-import { motion } from 'motion/react';
-import { ChevronRight, CircleCheck, Eye, EyeOff, CircleHelp, Moon, RefreshCw, Sun } from 'lucide-react';
+import { ChevronRight, CircleCheck, Database, Eye, EyeOff, CircleHelp, Moon, RefreshCw, Sun } from 'lucide-react';
 import { getPendingTasks, getPendingTitle, type PendingId } from '../../domain/stories/pending';
 import type { RouteId } from '../../domain/types';
+import { getClosingMonths } from '../../domain/closing';
+import { getFirstRoute } from '../../domain/goals';
+import { GUIDE, WELCOME_GUIDE } from '../../domain/stories/guide';
+import { STEPS } from '../setup/parts';
 import { useKeyboardNavigation } from '../../hooks/useKeyboardNavigation';
+import { useLater } from '../../hooks/useLater';
 import { OfflineBanner, OfflineScreen } from './OfflineNotice';
 import { ScreenGuide } from './ScreenGuide';
 import { DemoBanner, Welcome } from './Welcome';
@@ -12,6 +16,7 @@ import { isDemoSession } from '../../data/demoSession';
 import { useFinance } from '../../store/FinanceContext';
 import { cn, formatSyncTimestampBR } from '../../utils/format';
 import { requestSettingsTab } from '../settings/tabRequest';
+import { useDatabaseMenu } from './devTools';
 import { DropdownMenu, ToastStack, type DropdownMenuItem } from '../ui/DataTableControls';
 import { Logo } from '../ui/Logo';
 import { TipContent, useHoverTip } from '../ui/HoverTip';
@@ -19,13 +24,14 @@ import { SetupFlow } from '../setup/SetupFlow';
 import { AppUpdateWindow } from './AppUpdateWindow';
 import { MonthSwitch } from './MonthSwitch';
 import { ReferenceOverlay } from './ReferenceOverlay';
+import { SectionItem } from './SectionItem';
 import { UpdatesPanel } from './UpdatesPanel';
-import { Modal, SPRING_SNAPPY } from '../ui/MotionPrimitives';
+import { Modal } from '../ui/MotionPrimitives';
 
 interface NavItem {
   id: RouteId;
   label: string;
-  shortcut: string;
+  shortcut?: string;
 }
 
 interface Section {
@@ -34,23 +40,44 @@ interface Section {
   pages: NavItem[];
 }
 
+/** First how things are now, then the plan. */
 const SECTIONS: Section[] = [
-  { label: 'Início', pages: [{ id: 'home', label: 'Início', shortcut: '1' }] },
-  { label: 'Orçamento', pages: [{ id: 'budget', label: 'Orçamento', shortcut: '3' }] },
-  { label: 'Transações', pages: [{ id: 'transactions', label: 'Transações', shortcut: '2' }] },
+  {
+    label: 'Mês',
+    pages: [
+      { id: 'home', label: 'O mês', shortcut: '1' },
+      { id: 'days', label: 'Dia a dia' },
+      { id: 'budget', label: 'Limites', shortcut: '9' },
+    ],
+  },
+  {
+    label: 'Hábitos',
+    pages: [
+      { id: 'habits', label: 'Hábitos', shortcut: '2' },
+      { id: 'bills', label: 'Contas fixas' },
+    ],
+  },
+  { label: 'Transações', pages: [{ id: 'transactions', label: 'Transações', shortcut: '3' }] },
   {
     label: 'Contas',
     pages: [
       { id: 'accounts', label: 'Saldos', shortcut: '4' },
       { id: 'invoices', label: 'Faturas', shortcut: '5' },
-      { id: 'debts', label: 'Dívidas', shortcut: '7' },
+      { id: 'debts', label: 'Dívidas' },
     ],
   },
   {
     label: 'Patrimônio',
     pages: [
       { id: 'investments', label: 'Investimentos', shortcut: '6' },
-      { id: 'yields', label: 'Rendimentos', shortcut: '0' },
+      { id: 'yields', label: 'Rendimentos', shortcut: '7' },
+    ],
+  },
+  {
+    label: 'Caminho',
+    pages: [
+      { id: 'path', label: 'Destinos', shortcut: '8' },
+      { id: 'closing', label: 'Combinado do mês' },
     ],
   },
 ];
@@ -59,12 +86,12 @@ const SECTIONS: Section[] = [
 const SETTINGS_SECTION: Section = {
   label: 'Ajustes',
   pages: [
-    { id: 'settings', label: 'Configurações', shortcut: '9' },
-    { id: 'tags', label: 'Tags', shortcut: '8' },
+    { id: 'settings', label: 'Configurações', shortcut: '0' },
+    { id: 'tags', label: 'Tags' },
   ],
 };
 
-const NAV_ITEMS = [...SECTIONS, SETTINGS_SECTION].flatMap((section) => section.pages);
+const NAV_ITEMS = [...SECTIONS, SETTINGS_SECTION].flatMap((section) => section.pages).filter((page) => page.shortcut);
 
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -92,6 +119,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     isReady,
     toasts,
     dismissToast,
+    pushToast,
     isSyncing,
     syncAll,
     resetDemoData,
@@ -108,6 +136,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [hoveredSection, setHoveredSection] = useState<string | null>(null);
   const closeGuide = useCallback(() => setGuideOpen(false), []);
   const { bind, hide } = useHoverTip();
+  const databaseMenu = useDatabaseMenu((title) => pushToast({ title, variant: 'error' }));
 
   const latestSyncLabel = useMemo(() => {
     const timestamps = state.connections
@@ -124,8 +153,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     [...SECTIONS, SETTINGS_SECTION].find((s) => s.pages.some((p) => p.id === activeRoute)) ??
     SECTIONS[0];
 
+  // Without data these screens would only say R$ 0,00
+  const isWelcome =
+    isReady &&
+    !offlineCopy &&
+    state.setup !== 'PENDING' &&
+    state.setup !== 'REVIEW' &&
+    !state.path &&
+    ['path', 'closing', 'home', 'days', 'budget', 'habits', 'bills', 'transactions', 'invoices', 'yields'].includes(activeRoute) &&
+    [state.accounts, state.transactions, state.connections, state.b3Positions].every((list) => list.length === 0);
+  /** Nobody chose how to begin yet: a menu would only lead to empty screens. */
+  const isBare = isWelcome && !state.setup;
+
   useKeyboardNavigation({
-    onNavigate: setActiveRoute,
+    onNavigate: (route) => !isBare && setActiveRoute(route),
     onBack: goBack,
     onForward: goForward,
     onPreviousMonth: goToPreviousMonth,
@@ -136,56 +177,57 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     onToggleReference: () => setCodesOn((prev) => !prev),
   });
 
-  // An empty screen does not deserve a tab: Contas links to it, and so does the shortcut
-  const pages = section.pages.filter(
-    (page) => page.id !== 'debts' || state.debts.length > 0 || activeRoute === 'debts'
-  );
+  // An empty screen does not deserve a place in the menu: Contas links to it, and so does the shortcut
+  const hasClosing = useMemo(() => getClosingMonths(state).length > 0, [state]);
+  const pagesOf = (item: Section) =>
+    item.pages.filter(
+      (page) =>
+        page.id === activeRoute || (page.id === 'debts' ? state.debts.length > 0 : page.id !== 'closing' || hasClosing)
+    );
 
-  // Without data these screens would only say R$ 0,00
-  const isWelcome =
-    isReady &&
-    !offlineCopy &&
-    ['home', 'budget', 'transactions', 'invoices', 'yields'].includes(activeRoute) &&
-    [state.accounts, state.transactions, state.connections, state.b3Positions].every((list) => list.length === 0);
   const isSetup =
     isReady &&
     !offlineCopy &&
     !isWelcome &&
     (state.setup === 'PENDING' || state.setup === 'REVIEW') &&
-    ['home', 'budget', 'transactions'].includes(activeRoute);
-  const canGuide = isReady && !isWelcome && !isSetup && (!offlineCopy || offlineCopy.exists);
+    ['path', 'closing', 'home', 'days', 'budget', 'habits', 'bills', 'transactions'].includes(activeRoute);
+  /** Left halfway: the way back stays in the menu, without insisting. */
+  const canFinishSetup = isReady && !offlineCopy && !isSetup && state.setup === 'LATER';
+  const canGuide = isReady && !isSetup && (!offlineCopy || offlineCopy.exists);
 
   const { info: appVersion } = useAppUpdate();
   const newVersion = appVersion?.canUpdate && state.preferences.checkForUpdates !== false ? appVersion.latest?.version : undefined;
-  const pending = useMemo(() => getPendingTasks(state, newVersion, backendStatus.cloudFolder), [state, newVersion, backendStatus.cloudFolder]);
+  /** Null while still being worked out: saying that all is well before knowing would be false. */
+  const pending = useLater(state, () => getPendingTasks(state, newVersion, backendStatus.cloudFolder), [newVersion, backendStatus.cloudFolder]);
   const canAnswer = isReady && !isWelcome && !offlineCopy;
-  const pendingTitle = getPendingTitle(pending.length);
+  const pendingTitle = pending ? getPendingTitle(pending.length) : 'Conferindo pendências…';
   const toSettings = () => {
     requestSettingsTab('preferencias');
     setActiveRoute('settings');
+  };
+  const openSetup = () => {
+    setSetupStatus('PENDING');
+    setActiveRoute('home');
   };
   const solve: Record<PendingId, () => void> = {
     cloud: toSettings,
     bank: toSettings,
     audit: toSettings,
-    setup: () => {
-      setSetupStatus('PENDING');
-      setActiveRoute('home');
-    },
+    setup: openSetup,
     review: () => navigateToTransactions({ needsReview: true }),
     cofrinhos: () => setActiveRoute('yields'),
     update: openUpdateWindow,
-    recurrences: () => navigateToTransactions({ tab: 'recurrence' }),
+    recurrences: () => setActiveRoute('bills'),
     tags: () => navigateToTransactions({}),
   };
   const pendingItem: DropdownMenuItem = {
     code: 'GER-19',
-    ...(pending.length === 0
+    ...(!pending || pending.length === 0
       ? {
           label: pendingTitle,
-          icon: <CircleCheck className="h-4 w-4 text-[var(--semantic-income)]" />,
+          icon: <CircleCheck className={cn('h-4 w-4', pending ? 'text-[var(--semantic-income)]' : 'text-[var(--text-tertiary)]')} />,
           isNote: true,
-          testId: 'pending-none',
+          testId: pending ? 'pending-none' : 'pending-later',
           onClick: () => undefined,
         }
       : {
@@ -220,52 +262,50 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div className="mx-auto flex w-full max-w-[1360px] flex-wrap items-center gap-x-6 px-4 pt-2 md:gap-x-3 lg:gap-x-6 sm:px-8 md:h-[68px] md:flex-nowrap md:pt-0">
           <button
             type="button"
-            onClick={() => setActiveRoute('home')}
+            onClick={() => setActiveRoute(getFirstRoute(state))}
             data-ref="GER-01"
             className="flex flex-1 items-center gap-2.5 whitespace-nowrap rounded-[6px] text-left text-lg font-semibold tracking-tight md:flex-none"
           >
             <Logo className="h-[22px] w-auto shrink-0" />
-            Finance Hub
+            {/* The name gives its place to the menu, which grows with the name of the page */}
+            <span className={canFinishSetup ? 'sr-only' : 'max-[1400px]:sr-only'}>Finance Hub</span>
           </button>
 
-          <nav
+          {isSetup || isBare ? <span className="flex-1" /> : <nav
             aria-label="Navegação principal" data-ref="GER-02"
             onPointerLeave={() => setHoveredSection(null)}
             className="order-last -mx-2 flex basis-full items-center overflow-x-auto [scrollbar-width:none] md:order-none md:mx-0 md:flex-1 md:basis-auto"
           >
-            {SECTIONS.map((item) => {
-              const isActive = item === section;
-              return (
-                <button
-                  key={item.label}
-                  type="button"
-                  data-testid={`nav-${item.pages[0].id}`}
-                  aria-current={isActive ? 'page' : undefined}
-                  onPointerEnter={(e) => e.pointerType !== 'touch' && setHoveredSection(item.label)}
-                  onClick={() => setActiveRoute(item.pages[0].id)}
-                  className={cn(
-                    'relative h-10 shrink-0 rounded-full px-[7px] text-[14px] transition-colors sm:px-3.5 lg:text-base',
-                    isActive
-                      ? 'font-semibold text-[var(--text-primary)]'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  )}
-                >
-                  {highlighted === item.label && (
-                    <motion.span
-                      layoutId="nav-highlight"
-                      transition={SPRING_SNAPPY}
-                      className="absolute inset-0 rounded-full bg-[var(--bg-elevated)]"
-                    />
-                  )}
-                  <span className="relative">{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
+            {SECTIONS.map((item) => (
+              <SectionItem
+                key={item.label}
+                label={item.label}
+                pages={pagesOf(item)}
+                activeRoute={activeRoute}
+                isActive={item === section}
+                isHighlighted={highlighted === item.label}
+                onHover={() => setHoveredSection(item.label)}
+                onOpen={setActiveRoute}
+              />
+            ))}
+          </nav>}
 
-          <MonthSwitch />
+          {canFinishSetup && (
+            <button
+              type="button"
+              data-testid="setup-resume"
+              data-ref="GER-26"
+              onClick={openSetup}
+              className="h-9 shrink-0 rounded-full border border-[var(--border-default)] px-4 text-sm transition-colors hover:border-[var(--text-primary)]"
+              {...bind(<TipContent title={`${(state.setupDraft?.step ?? 0) + 1} de ${STEPS.length}: ${STEPS[state.setupDraft?.step ?? 0]}`} action="Clique para continuar de onde parou." />)}
+            >
+              Terminar os primeiros passos
+            </button>
+          )}
+          {!isSetup && !isBare && <MonthSwitch />}
 
           <div className="flex shrink-0 items-center" data-ref="GER-04">
+            {!isBare && <>
             <button
               type="button"
               data-testid="sync-all-btn" data-ref="GER-04.a"
@@ -315,6 +355,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             >
               {privacyMode ? <EyeOff className="h-[18px] w-[18px]" /> : <Eye className="h-[18px] w-[18px]" />}
             </button>
+            </>}
 
             <button
               type="button"
@@ -340,7 +381,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
             )}
 
-            <DropdownMenu
+            {/* Only in development: an empty database would otherwise have no way back to the others */}
+            {isBare && databaseMenu?.submenu && (
+              <DropdownMenu
+                align="right"
+                menuClassName="w-[276px]"
+                trigger={
+                  <button type="button" data-testid="dev-databases-btn" data-ref={databaseMenu.code} aria-label={databaseMenu.label} title={databaseMenu.label} className={TOOL_BUTTON}>
+                    <Database className="h-[18px] w-[18px]" />
+                  </button>
+                }
+                items={databaseMenu.submenu.items}
+              />
+            )}
+
+            {!isBare && <DropdownMenu
               align="right"
               menuClassName="w-[276px]"
               trigger={
@@ -361,10 +416,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     <span
                       aria-hidden
                       data-testid="pending-ring"
-                      data-pending={pending.length}
+                      data-pending={pending?.length}
                       className={cn(
                         'pointer-events-none absolute -inset-[5px] rounded-full border-[2.5px] transition-colors duration-500',
-                        pending.length > 0 ? 'border-[var(--semantic-alert)]' : 'border-[var(--semantic-income)]'
+                        !pending ? 'border-[var(--border-default)]' : pending.length > 0 ? 'border-[var(--semantic-alert)]' : 'border-[var(--semantic-income)]'
                       )}
                     />
                   )}
@@ -378,22 +433,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   onClick: () => setActiveRoute(page.id),
                   dividerBefore: canAnswer && i === 0,
                 })),
-                ...(isReady && !offlineCopy && state.transactions.length > 0
-                  ? [
-                      {
-                        label: 'Pré-configuração',
-                        onClick: () => {
-                          if (!isSetup) setSetupStatus('REVIEW');
-                          setActiveRoute('home');
-                        },
-                      },
-                    ]
-                  : []),
                 { label: 'Atalhos de teclado', onClick: () => setShortcutsOpen(true) },
                 {
                   label: codesOn ? 'Esconder códigos da tela' : 'Mostrar códigos da tela',
                   onClick: () => setCodesOn((prev) => !prev),
                 },
+                ...(databaseMenu ? [{ ...databaseMenu, dividerBefore: true }] : []),
                 ...(canResetDemo
                   ? [
                       {
@@ -405,46 +450,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     ]
                   : []),
               ]}
-            />
+            />}
           </div>
         </div>
       </header>
 
       <main
         aria-busy={!isReady}
-        className="mx-auto w-full max-w-[1360px] min-w-0 px-4 pb-16 pt-4 sm:px-8 sm:pt-6"
+        className="mx-auto w-full max-w-[1360px] min-w-0 px-4 pb-4 pt-4 sm:px-8"
       >
-        {pages.length > 1 && (
-          <nav
-            aria-label={`Páginas de ${section.label}`} data-ref="GER-03"
-            className="mb-6 flex gap-6 overflow-x-auto border-b border-[var(--border-subtle)] [scrollbar-width:none]"
-          >
-            {pages.map((page) => (
-              <button
-                key={page.id}
-                type="button"
-                data-testid={`subnav-${page.id}`}
-                aria-current={activeRoute === page.id ? 'page' : undefined}
-                onClick={() => setActiveRoute(page.id)}
-                className={cn(
-                  'relative h-10 shrink-0 text-sm transition-colors',
-                  activeRoute === page.id
-                    ? 'font-semibold text-[var(--text-primary)]'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                )}
-              >
-                {page.label}
-                {activeRoute === page.id && (
-                  <motion.span
-                    layoutId="subnav-line"
-                    transition={SPRING_SNAPPY}
-                    className="absolute inset-x-0 bottom-0 h-0.5 bg-[var(--text-primary)]"
-                  />
-                )}
-              </button>
-            ))}
-          </nav>
-        )}
         {/* Numbers only appear once the stored data is read, never the sample first */}
         {!isReady && <p data-ref="GER-11" className="py-10 text-[var(--text-secondary)]">Lendo seus dados…</p>}
         {isReady && offlineCopy?.exists && <OfflineBanner savedAt={offlineCopy.savedAt} />}
@@ -453,10 +467,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </main>
 
       {/* Global Notifications */}
-      <ToastStack toasts={toasts} onDismiss={dismissToast} />
+      {/* Above the fixed buttons of the first steps */}
+      <ToastStack toasts={toasts} onDismiss={dismissToast} className={isSetup ? 'bottom-[88px]' : undefined} />
 
       {codesOn && <ReferenceOverlay />}
-      {guideOpen && canGuide && <ScreenGuide key={activeRoute} route={activeRoute} onClose={closeGuide} />}
+      {guideOpen && canGuide && <ScreenGuide key={isWelcome ? 'welcome' : activeRoute} guide={isWelcome ? WELCOME_GUIDE : GUIDE[activeRoute]} onClose={closeGuide} />}
 
       <AppUpdateWindow />
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { Check, ChevronDown } from 'lucide-react';
@@ -26,6 +26,11 @@ export interface InlineSelectProps {
   'data-ref'?: string;
 }
 
+/** From here on, looking for a name in the list takes longer than typing part of it. */
+const SEARCH_FROM = 12;
+const MAX_WIDTH = 360;
+const fold = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
 interface PopoverPosition {
   top?: number;
   bottom?: number;
@@ -48,6 +53,7 @@ export function InlineSelect({
   'data-ref': code,
 }: InlineSelectProps) {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
   const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
   const [position, setPosition] = useState<PopoverPosition | null>(null);
 
@@ -55,19 +61,23 @@ export function InlineSelect({
   const menuRef = useRef<HTMLDivElement>(null);
   const prefersReduced = useReducedMotion();
 
-  const selectedIndex = options.findIndex((opt) => opt.value === value);
-  const selectedOption = selectedIndex >= 0 ? options[selectedIndex] : null;
+  const selectedOption = options.find((opt) => opt.value === value) ?? null;
+  const canSearch = options.length > SEARCH_FROM;
+  const wanted = fold(query.trim());
+  const shown = useMemo(() => (wanted ? options.filter((opt) => fold(opt.label).includes(wanted)) : options), [options, wanted]);
+  const selectedIndex = shown.findIndex((opt) => opt.value === value);
 
   const updatePosition = useCallback(() => {
     const trigger = triggerRef.current;
     if (!trigger) return;
     const rect = trigger.getBoundingClientRect();
-    const estimatedMenuHeight = Math.min(264, options.length * 34 + 12);
+    const estimatedMenuHeight = canSearch ? 304 : Math.min(264, options.length * 34 + 12);
     const spaceBelow = window.innerHeight - rect.bottom;
     const spaceAbove = rect.top;
     const openUpward = spaceBelow < estimatedMenuHeight && spaceAbove > spaceBelow;
 
-    const width = Math.max(rect.width, menuMinWidth);
+    const minWidth = Math.max(rect.width, menuMinWidth);
+    const width = Math.max(minWidth, menuRef.current?.offsetWidth ?? 0);
     const maxLeft = Math.max(8, window.innerWidth - width - 8);
     const left = Math.min(Math.max(8, rect.left), maxLeft);
 
@@ -75,15 +85,17 @@ export function InlineSelect({
       top: openUpward ? undefined : Math.max(8, rect.bottom + 6),
       bottom: openUpward ? Math.max(8, window.innerHeight - rect.top + 6) : undefined,
       left,
-      minWidth: width,
+      minWidth,
       openUpward,
     });
-  }, [menuMinWidth, options.length]);
+  }, [menuMinWidth, options.length, canSearch]);
 
+  // The first pass guesses the width of the menu, the second one measures it before paint
+  const hasPosition = position !== null;
   useLayoutEffect(() => {
     if (!open) return;
     updatePosition();
-  }, [open, updatePosition]);
+  }, [open, hasPosition, updatePosition]);
 
   useEffect(() => {
     if (!open) return;
@@ -109,24 +121,28 @@ export function InlineSelect({
         event.stopPropagation();
         setOpen(false);
         triggerRef.current?.focus();
+      } else if (event.key === 'Tab') {
+        // Goes on from the field, not from the menu at the end of the page
+        setOpen(false);
+        triggerRef.current?.focus();
       } else if (event.key === 'ArrowDown') {
         event.preventDefault();
         setHighlightedIndex((prev) =>
-          options.length === 0 ? -1 : (prev + 1) % options.length
+          shown.length === 0 ? -1 : (prev + 1) % shown.length
         );
       } else if (event.key === 'ArrowUp') {
         event.preventDefault();
         setHighlightedIndex((prev) =>
-          options.length === 0
+          shown.length === 0
             ? -1
             : prev <= 0
-              ? options.length - 1
+              ? shown.length - 1
               : prev - 1
         );
-      } else if (event.key === 'Enter' || event.key === ' ') {
-        if (highlightedIndex >= 0 && highlightedIndex < options.length) {
+      } else if (event.key === 'Enter' || (event.key === ' ' && !canSearch)) {
+        if (highlightedIndex >= 0 && highlightedIndex < shown.length) {
           event.preventDefault();
-          onChange(options[highlightedIndex].value);
+          onChange(shown[highlightedIndex].value);
           setOpen(false);
           triggerRef.current?.focus();
         }
@@ -144,10 +160,16 @@ export function InlineSelect({
       window.removeEventListener('scroll', handleScrollOrResize, true);
       window.removeEventListener('keydown', handleGlobalKeyDown, true);
     };
-  }, [open, options, highlightedIndex, onChange, updatePosition]);
+  }, [open, shown, canSearch, highlightedIndex, onChange, updatePosition]);
+
+  // The arrows may leave the highlighted one out of sight
+  useEffect(() => {
+    if (open) menuRef.current?.querySelector('[data-on]')?.scrollIntoView({ block: 'nearest' });
+  }, [open, highlightedIndex]);
 
   const handleToggle = () => {
     if (disabled) return;
+    setQuery('');
     setOpen((prev) => {
       const next = !prev;
       if (next) {
@@ -162,6 +184,7 @@ export function InlineSelect({
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       if (!open) {
+        setQuery('');
         setHighlightedIndex(selectedIndex >= 0 ? selectedIndex : 0);
         setOpen(true);
       }
@@ -224,8 +247,6 @@ export function InlineSelect({
             {open && position && (
               <motion.div
                 ref={menuRef}
-                role="listbox"
-                aria-label={ariaLabel}
                 initial={
                   prefersReduced
                     ? { opacity: 1 }
@@ -244,10 +265,27 @@ export function InlineSelect({
                   bottom: position.bottom,
                   left: position.left,
                   minWidth: position.minWidth,
+                  maxWidth: Math.min(Math.max(MAX_WIDTH, position.minWidth), window.innerWidth - 16),
                 }}
-                className="z-[80] max-h-64 overflow-y-auto rounded-[11px] border border-[var(--border-default)] bg-[var(--bg-elevated)] p-1 shadow-[var(--shadow-popover)]"
+                className="z-[80] flex flex-col rounded-[11px] border border-[var(--border-default)] bg-[var(--bg-elevated)] p-1 shadow-[var(--shadow-popover)]"
               >
-                {options.map((opt, idx) => {
+                {canSearch && (
+                  <input
+                    autoFocus
+                    type="text"
+                    value={query}
+                    onChange={(e) => {
+                      setQuery(e.target.value);
+                      setHighlightedIndex(0);
+                    }}
+                    placeholder="Buscar"
+                    aria-label={ariaLabel ? `Buscar em ${ariaLabel}` : 'Buscar'}
+                    className="mb-1 h-9 shrink-0 rounded-[7px] bg-[var(--bg-surface)] px-2.5 text-sm text-[var(--text-primary)] !shadow-none !outline-none placeholder:text-[var(--text-tertiary)]"
+                  />
+                )}
+                <div role="listbox" aria-label={ariaLabel} className="max-h-64 overflow-y-auto">
+                {shown.length === 0 && <p className="px-2.5 py-2 text-xs text-[var(--text-tertiary)]">Nenhum com esse nome.</p>}
+                {shown.map((opt, idx) => {
                   const isSelected = opt.value === value;
                   const isHighlighted = idx === highlightedIndex;
                   return (
@@ -256,6 +294,7 @@ export function InlineSelect({
                       type="button"
                       role="option"
                       aria-selected={isSelected}
+                      data-on={isHighlighted || undefined}
                       onMouseEnter={() => setHighlightedIndex(idx)}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -281,7 +320,7 @@ export function InlineSelect({
                             style={{ backgroundColor: opt.color }}
                           />
                         )}
-                        <span className="truncate">{opt.label}</span>
+                        <span className="truncate" title={opt.label.length > 40 ? opt.label : undefined}>{opt.label}</span>
                       </span>
                       {isSelected && (
                         <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
@@ -289,6 +328,7 @@ export function InlineSelect({
                     </button>
                   );
                 })}
+                </div>
               </motion.div>
             )}
           </AnimatePresence>,

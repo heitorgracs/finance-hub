@@ -12,8 +12,20 @@ function asList<T>(value: T[] | undefined): T[] {
   return value;
 }
 
+/** What arrived comes only by id, and becomes events again here. */
+type ListedUpdate = SyncUpdate & { arrived?: string[] };
+const withArrived = ({ arrived = [], ...update }: ListedUpdate): SyncUpdate => ({
+  ...update,
+  events: [
+    ...arrived.map(
+      (txId): HistoryEvent => ({ id: 0, txId, code: '', kind: 'ARRIVED', updateId: update.id, changes: [], createdAt: update.createdAt })
+    ),
+    ...update.events,
+  ],
+});
+
 export const fetchUpdates = async (): Promise<SyncUpdate[]> =>
-  asList((await readJson<{ updates?: SyncUpdate[] }>('/api/updates')).updates);
+  asList((await readJson<{ updates?: ListedUpdate[] }>('/api/updates?arrived=ids')).updates).map(withArrived);
 
 export const fetchTransactionHistory = async (id: string): Promise<HistoryEvent[]> =>
   asList((await readJson<{ events?: HistoryEvent[] }>(`/api/transactions/${encodeURIComponent(id)}/history`)).events);

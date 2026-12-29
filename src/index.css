@@ -1,6 +1,9 @@
 @import "tailwindcss";
 @import "./styles/tokens.css";
 
+/* A window less tall than usual, such as a small laptop. */
+@custom-variant short (@media (max-height: 800px));
+
 @theme {
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
@@ -64,4 +67,9 @@
   input[type='range'] {
     accent-color: var(--accent);
   }
+}
+
+/* The keyboard never lands behind the fixed buttons of the first steps */
+html:has([data-testid='setup']) {
+  scroll-padding-bottom: 96px;
 }

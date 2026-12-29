@@ -1,3 +1,4 @@
+import type { Runway } from '../ahead';
 import {
   getAccountBalancesSummary,
   getCreditCardInvoices,
@@ -90,7 +91,7 @@ export function getTransactionsStory({ count, totals, month, filtered, currentYe
       ? [`${added} `, { figure: 'more', amount: more }, ` e ${taken} `, { figure: 'less', amount: less }, '. ']
       : [];
     if (Math.abs(yielded) >= 0.005) {
-      detail.push('Com ', { figure: 'yield', amount: yielded }, ' de rendimento estimado, dá o valor do Início.');
+      detail.push('Com ', { figure: 'yield', amount: yielded }, ' de rendimento estimado, dá o valor mostrado em Mês.');
     }
     return {
       headline: [
@@ -243,7 +244,7 @@ export function getMoneyPlaces(
   return [...places, ...reserves.sort((a, b) => b.amount - a.amount)];
 }
 
-export function getAccountsStory(state: FinanceState, today: string): {
+export function getAccountsStory(state: FinanceState, today: string, runway: Runway | null = null): {
   headline: StoryPart[];
   detail: StoryPart[];
 } {
@@ -255,13 +256,18 @@ export function getAccountsStory(state: FinanceState, today: string): {
     today.slice(0, 7),
     today
   );
-  const headline: StoryPart[] =
-    totalAvailable < 0
+  const hasPlan = runway !== null && runway.events.length > 0 && totalAvailable > 0;
+  const until = runway ? `até o dia ${Number(runway.income.date.slice(8, 10))}` : '';
+  const headline: StoryPart[] = hasPlan
+    ? runway.free >= 0
+      ? [{ figure: 'free', amount: runway.free }, ` livres\n${until}.`]
+      : ['Faltam ', { figure: 'free', amount: -runway.free }, `\n${until}.`]
+    : totalAvailable < 0
       ? ['Suas contas estão ', { figure: 'available', amount: -totalAvailable }, '\nno negativo.']
       : totalAvailable === 0
         ? ['Nada disponível nas contas hoje.']
         : [{ figure: 'available', amount: totalAvailable }, ' disponíveis hoje.'];
-  const detail: StoryPart[] = [];
+  const detail: StoryPart[] = hasPlan ? ['Há ', { figure: 'available', amount: totalAvailable }, ' nas contas, e parte já tem data para sair. '] : [];
   if (totalReserves > 0) {
     detail.push(
       totalAvailable > 0 ? 'Outros ' : 'Há ',
@@ -305,7 +311,7 @@ export function getBillAmount(bill: CreditCardBillWithPayments): number {
 }
 
 /** Bills of all cards by the month they are due, without holes between the first and the last. */
-export function getBillTimeline(groups: CreditCardInvoicesGroup[], today: string): BillMonth[] {
+export function getBillTimeline(groups: readonly CreditCardInvoicesGroup[], today: string): BillMonth[] {
   const byMonth = new Map<string, BillMonth>();
   for (const group of groups) {
     const { openMonth } = getOwedBills(group);
@@ -338,7 +344,7 @@ export function getBillTimeline(groups: CreditCardInvoicesGroup[], today: string
 }
 
 /** Unpaid bills, the one due first at the start. */
-function getUnpaidBills(groups: CreditCardInvoicesGroup[]): CardBill[] {
+function getUnpaidBills(groups: readonly CreditCardInvoicesGroup[]): CardBill[] {
   const dueOf = ({ bill }: CardBill) => bill.dueDate || `${bill.month}-31`;
   return groups
     .flatMap((group) => group.allBills.map((bill) => ({ card: group.account, bill })))
@@ -347,12 +353,12 @@ function getUnpaidBills(groups: CreditCardInvoicesGroup[]): CardBill[] {
 }
 
 /** Month to open first: the next one to pay, or the latest with purchases. */
-export function getNextBillMonth(groups: CreditCardInvoicesGroup[], today: string): string | null {
+export function getNextBillMonth(groups: readonly CreditCardInvoicesGroup[], today: string): string | null {
   return getUnpaidBills(groups)[0]?.bill.month ?? getBillTimeline(groups, today).at(-1)?.month ?? null;
 }
 
 export function getBillsStory(
-  groups: CreditCardInvoicesGroup[],
+  groups: readonly CreditCardInvoicesGroup[],
   today: string,
   labelOf: (card: FinancialAccount) => string = (card) => card.name
 ): { headline: StoryPart[]; detail: StoryPart[] } {
@@ -453,6 +459,20 @@ export function getDebtsStory(state: FinanceState, currentYear: string): {
   const { totalRemainingBalance, monthlyCommitment } = getDebtsSummary(state);
   const end = active.flatMap((d) => getDebtEndMonth(d) ?? []).sort().at(-1);
   const income = state.preferences.referenceMonthlyIncome;
+  if (active.length === 1 && end) {
+    const [debt] = active;
+    const left = getInstallmentsLeft(debt);
+    return {
+      headline: [`${debt.name.length <= 22 ? debt.name : 'A dívida'} acaba\nem ${getMonthTitle(end, currentYear)}.`],
+      detail: [
+        'Faltam ',
+        { figure: 'owed', amount: totalRemainingBalance },
+        `, em ${left} ${plural(left, 'parcela', 'parcelas')} de `,
+        { figure: 'monthly', amount: monthlyCommitment },
+        income > 0 ? `. Cada uma leva ${Math.round((monthlyCommitment / income) * 100)}% da sua renda de referência.` : '.',
+      ],
+    };
+  }
   const detail: StoryPart[] = [];
   if (monthlyCommitment > 0) {
     detail.push(

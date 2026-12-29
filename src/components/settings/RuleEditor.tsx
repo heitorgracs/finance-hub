@@ -70,11 +70,14 @@ function toRule(form: RuleFormState): Omit<ClassificationRule, 'id'> {
 export function RuleEditor({
   open,
   rule,
+  start,
   onClose,
 }: {
   open: boolean;
   /** Null creates a new one. */
   rule: ClassificationRule | null;
+  /** What a new one begins with. */
+  start?: ClassificationRule;
   onClose: () => void;
 }) {
   return (
@@ -95,7 +98,7 @@ export function RuleEditor({
         </>
       }
     >
-      <RuleForm key={rule?.id ?? 'new'} rule={rule} onDone={onClose} />
+      <RuleForm key={rule?.id ?? 'new'} rule={rule} start={start} onDone={onClose} />
     </Modal>
   );
 }
@@ -114,10 +117,10 @@ function Field({ label, htmlFor, children }: { label: string; htmlFor?: string; 
   );
 }
 
-function RuleForm({ rule, onDone }: { rule: ClassificationRule | null; onDone: () => void }) {
+function RuleForm({ rule, start, onDone }: { rule: ClassificationRule | null; start?: ClassificationRule; onDone: () => void }) {
   const { state, addRule, updateRule, pushToast } = useFinance();
   const [form, setForm] = useState(() =>
-    toForm(rule, state.rules.length > 0 ? Math.max(...state.rules.map((r) => r.priority)) + 1 : 1)
+    toForm(rule ?? start ?? null, state.rules.length > 0 ? Math.max(...state.rules.map((r) => r.priority)) + 1 : 1)
   );
   const set = <K extends keyof RuleFormState>(key: K, value: RuleFormState[K]) =>
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -170,7 +173,7 @@ function RuleForm({ rule, onDone }: { rule: ClassificationRule | null; onDone: (
   };
 
   return (
-    <form id="rule-builder-form" onSubmit={save} className="space-y-7 py-1">
+    <form id="rule-builder-form" onSubmit={save} className="space-y-5 py-1">
       <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_110px]">
         <Field label="Nome" htmlFor="rule-name-input">
           <input

@@ -97,7 +97,7 @@ export function getNewsSummary(update: SyncUpdate): string {
 const TYPES: Record<string, string> = { INCOME: 'entrada', EXPENSE: 'saída', TRANSFER: 'transferência' };
 
 export function formatChangeValue({ field }: FieldChange, value: FieldChange['to'], masked: boolean): string {
-  if (typeof value === 'number') return formatBRL(value, { masked });
+  if (typeof value === 'number') return formatBRL(value, { decimals: 2, masked });
   if (typeof value !== 'string') return 'vazio';
   if (field === 'date') return formatDateBR(value);
   if (field === 'invoice') return formatMonthShort(value);

@@ -1,5 +1,6 @@
-import { createCofrinhoResolver, getCofrinhoMovement, round2 } from './calculations';
+import { createCofrinhoResolver, getCofrinhoMoves, round2 } from './calculations';
 import { normText } from './ownTransfers';
+import { groupBy } from './stateCache';
 import type { CofrinhoSnapshot, FinanceState } from './types';
 
 /** Shown when the bank reports a reserve without its name. It says nothing about identity. */
@@ -65,22 +66,22 @@ export function getCofrinhoSuccessions(state: FinanceState): CofrinhoSuccession[
   if (!list.some(isNew) || !list.some(isGone)) return [];
 
   const resolve = createCofrinhoResolver(list);
-  const moves = state.transactions.flatMap((tx) => {
-    const movement = getCofrinhoMovement(tx);
-    const cofrinho = movement && resolve(movement.rawName);
+  const moves = getCofrinhoMoves(state).flatMap(({ tx, movement }) => {
+    const cofrinho = resolve(movement.rawName);
     return cofrinho ? [{ cofrinho, flow: movement.flow, date: tx.date.slice(0, 10) }] : [];
   });
+  const byDay = groupBy(moves, (m) => m.date);
   const taken = new Set<string>();
   return list.filter(isNew).flatMap((next) => {
     const found = moves
       .filter((m) => m.cofrinho.id === next.id && m.flow > 0)
       .flatMap((into) =>
-        moves
+        byDay
+          .get(into.date)!
           .filter(
             (out) =>
               isGone(out.cofrinho) &&
               !taken.has(out.cofrinho.id) &&
-              out.date === into.date &&
               round2(out.flow + into.flow) === 0
           )
           .map((out) => ({ oldId: out.cofrinho.id, newId: next.id, amount: into.flow, date: into.date }))

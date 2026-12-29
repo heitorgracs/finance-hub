@@ -42,9 +42,11 @@ const list = (names: string[]) =>
 // ---------------------------------------------------------------------------
 
 export function getInvestmentsHeadline(
-  a: Pick<InvestmentsAnalytics, 'positions' | 'totalPortfolioValue'>
+  a: Pick<InvestmentsAnalytics, 'positions' | 'totalPortfolioValue'> & Partial<Pick<InvestmentsAnalytics, 'totalInvestedCost' | 'totalProfitLoss'>>
 ): WealthPart[] {
   if (a.positions.length === 0) return ['Nenhum investimento cadastrado.'];
+  const share = getOwnShare(a);
+  if (share !== null) return [`De cada R$ 100 investidos,\nR$ ${share} vieram de você.`];
   const only = (assetClass: string) => a.positions.every((p) => p.assetClass === assetClass);
   const subject =
     a.positions.length === 1
@@ -57,15 +59,28 @@ export function getInvestmentsHeadline(
   return [subject, { value: 'value', amount: a.totalPortfolioValue }, '.'];
 }
 
+/** Of each R$ 100, how many were put in by the user. Null unless it grew and every price paid is known. */
+export function getOwnShare(
+  a: Pick<InvestmentsAnalytics, 'positions'> & Partial<Pick<InvestmentsAnalytics, 'totalInvestedCost' | 'totalProfitLoss'>>
+): number | null {
+  const { totalInvestedCost: cost = 0, totalProfitLoss: grown = 0 } = a;
+  if (cost <= 0 || grown <= 0 || a.positions.some((p) => !p.hasCostBasis)) return null;
+  const share = Math.round((cost / (cost + grown)) * 100);
+  return share < 100 ? share : null;
+}
+
 /** How far the value is from what was paid. */
 export function getInvestmentsDifference(
-  a: Pick<InvestmentsAnalytics, 'positions' | 'totalProfitLoss'>
+  a: Pick<InvestmentsAnalytics, 'positions' | 'totalProfitLoss'> & Partial<Pick<InvestmentsAnalytics, 'totalInvestedCost' | 'totalPortfolioValue'>>
 ): WealthPart[] {
   if (a.positions.length === 0) return [];
   const withCost = a.positions.filter((p) => p.hasCostBasis).length;
   if (withCost === 0) return ['Falta o preço de compra.'];
   const start = (text: string) =>
     withCost < a.positions.length ? `Onde há preço de compra, ${text}` : text[0].toUpperCase() + text.slice(1);
+  if (a.totalPortfolioValue !== undefined && getOwnShare(a) !== null) {
+    return ['Valem ', { value: 'value', amount: a.totalPortfolioValue }, ' hoje, ', { value: 'difference', amount: a.totalProfitLoss }, ' acima do que você pagou.'];
+  }
   if (Math.abs(a.totalProfitLoss) < 0.01) return [start('é o mesmo que você pagou.')];
   return [
     start('são '),
@@ -84,7 +99,7 @@ export function getMovementSentence(
   if (bridge.aportesBolsa > 0) put.push({ value: 'stocks', amount: bridge.aportesBolsa }, ' na bolsa');
   if (bridge.aportesCofrinhos > 0) {
     if (put.length > 0) put.push(' e ');
-    put.push({ value: 'cofrinhos', amount: bridge.aportesCofrinhos }, ' nos cofrinhos de investimento');
+    put.push({ value: 'cofrinhos', amount: bridge.aportesCofrinhos }, ' nos cofrinhos da meta de investimento');
   }
   const taken: WealthPart[] = bridge.resgates > 0 ? [{ value: 'withdrawn', amount: bridge.resgates }] : [];
   if (put.length === 0 && taken.length === 0) return [`${start}não colocou nem retirou dinheiro.`];
@@ -236,7 +251,8 @@ export function getHistorySince(benchmarks: BenchmarkPoint[], first: string | nu
 export function getFixedIncomeTaxRate(months: number): number {
   if (months < 6) return 0.225;
   if (months < 12) return 0.2;
-  return months <= 24 ? 0.175 : 0.15;
+  // 24 months are more than 720 days
+  return months < 24 ? 0.175 : 0.15;
 }
 
 /** Which lines can be drawn. Older versions saved zeros, or one repeated rate, where there were no quotes. */
@@ -290,6 +306,8 @@ export interface YieldsStory {
   expected: number;
   /** Yield the bank credited directly in an account. */
   credits: number;
+  /** Fixed bills that all of this pays, the smallest first. */
+  billsPaid?: number;
 }
 
 export function getYieldsHeadline(s: YieldsStory): WealthPart[] {
@@ -303,6 +321,7 @@ export function getYieldsHeadline(s: YieldsStory): WealthPart[] {
     ];
   }
   const when = `em ${title}.`;
+  if (s.billsPaid) return [`O que rende já paga\n${s.billsPaid === 1 ? '1 conta fixa' : `${s.billsPaid} contas fixas`}.`];
   if (s.yield >= 0.01) {
     return [
       s.ownCofrinhos === 1 ? 'Seu cofrinho rendeu\ncerca de ' : 'Seus cofrinhos renderam\ncerca de ',
@@ -324,6 +343,11 @@ export function getYieldsDetail(s: YieldsStory): WealthPart[] {
   };
   const future = s.month > s.today.slice(0, 7);
   const hasYield = s.yield >= 0.01;
+  if (!future && s.billsPaid) {
+    if (hasYield) add('Os cofrinhos renderam cerca de ', { value: 'yield', amount: s.yield }, '.');
+    else if (s.dividends >= 0.01) add('Em dividendos, chegaram ', { value: 'dividends', amount: s.dividends }, '.');
+    else add('Na conta, caíram ', { value: 'credits', amount: s.credits }, ' de rendimento.');
+  }
   if (!future && hasYield) add(`Estimado pelo CDI de ${title}${s.month === s.today.slice(0, 7) ? ' até hoje' : ''}, já sem o imposto.`);
   if (future && s.forecast >= 0.01) add(`Previsto para ${title} com o saldo de hoje e o último CDI, já sem o imposto.`);
   if (!future && s.forecast >= 0.01) {

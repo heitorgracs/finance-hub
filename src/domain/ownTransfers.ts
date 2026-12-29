@@ -1,4 +1,6 @@
+import { createDayFinder, getDayNumber } from './localDate';
 import { doesRuleMatchTransaction } from './rulesEngine';
+import { keepByPick, keepByText } from './stateCache';
 import type { FinanceState, FinancialAccount, Transaction, UserSetField } from './types';
 
 export const SALARY_RE = /\bsalarios?\b|\bfolha\s+(de\s+)?pag/;
@@ -11,13 +13,13 @@ export const CANCELLATION_RE =
 export const CARD_BILL_RE =
   /pagamento\s+de\s+fatura|pagto\s+fatura|fatura\s+cartao|boleto\s+mercado\s+pago|pgto\s+fatura/;
 
-export function normText(value: string): string {
-  return value
+export const normText = keepByText((value) =>
+  value
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-    .trim();
-}
+    .trim()
+);
 
 /** What the bank wrote, even after the user renamed the transaction. */
 export function bankText(tx: Transaction): string {
@@ -29,10 +31,8 @@ const BANK_LEG_RE =
   /transferencia\s+(enviada\s+para\s+a\s+conta\s+investimento|recebida\s+da\s+conta\s+digital)/;
 
 export function dateDiffDays(dateA: string, dateB: string): number {
-  const a = Date.parse(`${dateA.slice(0, 10)}T00:00:00Z`);
-  const b = Date.parse(`${dateB.slice(0, 10)}T00:00:00Z`);
-  if (Number.isNaN(a) || Number.isNaN(b)) return 999;
-  return Math.abs(a - b) / (1000 * 60 * 60 * 24);
+  const days = Math.abs(getDayNumber(dateA) - getDayNumber(dateB));
+  return Number.isNaN(days) ? 999 : days;
 }
 
 export function isUserSet(tx: Transaction, field: UserSetField): boolean {
@@ -69,11 +69,12 @@ const CARD_WORDS = words('cartao fatura visa mastercard elo cc aut');
 const CONNECTIVES = words('de da do das dos');
 const NAME_SUFFIXES = words('filho filha junior jr neto neta sobrinho segundo ltda eireli me mei sa');
 
-const tokenize = (text: string): string[] =>
+const tokenize = keepByText((text): readonly string[] =>
   normText(text)
     .replace(/[^a-z]+/g, ' ')
     .split(' ')
-    .filter((t) => t.length >= 2);
+    .filter((t) => t.length >= 2)
+);
 
 const nameTokens = (name: string): string[] => tokenize(name).filter((t) => !CONNECTIVES.has(t));
 
@@ -102,7 +103,8 @@ export function createCounterpartyReader(
     .map(nameTokens)
     .filter((t) => t.length >= 2);
   const typed = nameTokens(state.preferences.userName ?? '');
-  const owners = fromBanks.length > 0 ? fromBanks : typed.length > 0 ? [typed] : [];
+  // A first name alone says less than what the banks say; a full one adds to it
+  const owners = typed.length >= 2 || (typed.length > 0 && fromBanks.length === 0) ? [...fromBanks, typed] : fromBanks;
   const ownerWords = new Set(owners.flat());
   const institutionWords = new Set(
     state.accounts.filter(isOwnBankAccount).flatMap((a) => tokenize(a.institutionName))
@@ -144,6 +146,12 @@ export interface TxPair {
 
 const centsApart = (a: Transaction, b: Transaction) =>
   Math.round(Math.abs(a.amount - b.amount) * 100);
+/** Between currencies the official rate only comes near: the exchange fee and tax take from what arrives. */
+const isSameAmount = (out: Transaction, incoming: Transaction) =>
+  centsApart(out, incoming) <= 5 ||
+  (out.foreign?.currencyCode !== incoming.foreign?.currencyCode &&
+    incoming.amount >= out.amount * 0.92 &&
+    incoming.amount <= out.amount * 1.01);
 const isLinked = (a: Transaction, b: Transaction) =>
   a.transferPairId === b.id && b.transferPairId === a.id;
 
@@ -155,10 +163,11 @@ export function matchOneToOne(
   rank: (out: Transaction, incoming: Transaction) => number | null
 ): TxPair[] {
   const candidates: Array<TxPair & { settled: number; days: number; rank: number; diff: number }> = [];
+  const near = createDayFinder(ins, 2);
   for (const out of outs) {
-    for (const incoming of ins) {
+    for (const incoming of near(out.date)) {
+      if (!isSameAmount(out, incoming)) continue;
       const diff = centsApart(out, incoming);
-      if (diff > 5) continue;
       const days = dateDiffDays(out.date, incoming.date);
       if (days > 2) continue;
       const score = rank(out, incoming);
@@ -200,20 +209,27 @@ export function matchOneToOne(
 
 type Rail = 'BOLETO' | 'PIX' | 'PIX_PURCHASE' | 'TED' | 'TRANSFER' | 'DEPOSIT' | 'BANK_LEG';
 
-function railOf(tx: Transaction): Rail | null {
-  const n = bankText(tx);
+const railOf = (tx: Transaction): Rail | null => railsByText[tx.type](bankText(tx));
+
+const railsByText: Record<Transaction['type'], (text: string) => Rail | null> = {
+  INCOME: keepByText((n) => readRail('INCOME', n)),
+  EXPENSE: keepByText((n) => readRail('EXPENSE', n)),
+  TRANSFER: keepByText((n) => readRail('TRANSFER', n)),
+};
+
+function readRail(type: Transaction['type'], n: string): Rail | null {
   if (BANK_LEG_RE.test(n)) return 'BANK_LEG';
   if (
     [SALARY_RE, THIRTEENTH_RE, FGTS_RE, SWEEP_RE, COFRINHO_RE, CANCELLATION_RE].some((re) => re.test(n))
   ) {
     return null;
   }
-  if (tx.type === 'EXPENSE' && /\bboleto\b/.test(n)) return 'BOLETO';
+  if (type === 'EXPENSE' && /\bboleto\b/.test(n)) return 'BOLETO';
   if (/\bpix\b/.test(n)) {
     if (/\bqr\b/.test(n)) return null;
     return /\bpagamento\s+(com\s+|via\s+)?pix\b/.test(n) ? 'PIX_PURCHASE' : 'PIX';
   }
-  if (tx.type === 'INCOME' && /\bdeposito\b/.test(n)) return 'DEPOSIT';
+  if (type === 'INCOME' && /\bdeposito\b/.test(n)) return 'DEPOSIT';
   if (/\bted\b|\bdoc\b/.test(n)) return 'TED';
   if (/\btransf|\btev\b/.test(n)) return 'TRANSFER';
   return null;
@@ -242,7 +258,7 @@ function isPairIntact(
     isOwnBankAccount(accountById.get(a.accountId)) &&
     isOwnBankAccount(accountById.get(b.accountId)) &&
     (a.accountId !== b.accountId || (railOf(a) === 'BANK_LEG' && railOf(b) === 'BANK_LEG')) &&
-    centsApart(a, b) <= 5 &&
+    isSameAmount(out, incoming) &&
     dateDiffDays(a.date, b.date) <= 2
   );
 }
@@ -324,6 +340,17 @@ export function pairOwnTransfers(
   return { pairs: [...kept, ...run(finalRead, false)], read: finalRead };
 }
 
+/** The pairs of a state, found once for everything that asks about them. */
+export const getOwnTransferPairs = keepByPick(
+  (state: FinanceState) => {
+    const banks = new Set(state.accounts.filter(isOwnBankAccount).map((a) => a.id));
+    return state.transactions.filter((tx) => banks.has(tx.accountId) && (tx.transferPairId || railOf(tx)));
+  },
+  (transactions, state): readonly TxPair[] =>
+    pairOwnTransfers(transactions, new Map(state.accounts.map((a) => [a.id, a])), state).pairs,
+  (state) => [state.accounts, state.preferences.userName]
+);
+
 /** Writes the partner on both halves of the given pairs. */
 export function linkPairs(transactions: Transaction[], pairs: TxPair[]): Transaction[] {
   const partner = new Map(
@@ -389,7 +416,7 @@ export function releaseBrokenPairs(state: FinanceState): Transaction[] {
     const staysInternal =
       isLeg ||
       (isOwner &&
-        (tx.type === 'EXPENSE' || accountById.get(tx.accountId)?.institutionName === 'Rico'));
+        (tx.type === 'EXPENSE' || ['Rico', 'XP', 'Clear'].includes(accountById.get(tx.accountId)?.institutionName ?? '')));
     // Only a clear "not a transfer" on the other half settles a half that names nobody
     const isSettled = !isOwner && !isLeg && partner !== undefined && isRejected(partner);
     return {
@@ -405,23 +432,22 @@ export function releaseBrokenPairs(state: FinanceState): Transaction[] {
   });
 }
 
+const getInstitutionWords = (accounts: Iterable<FinancialAccount>): ReadonlySet<string> =>
+  new Set([...accounts].flatMap((a) => tokenize(a.institutionName)));
+
+const isCardCredit = (tx: Transaction, account: FinancialAccount | undefined): boolean =>
+  tx.type === 'INCOME' && account?.type === 'CREDIT_CARD' && /pagamento\s+recebido/.test(bankText(tx));
+
 /** Card bill payments, one to one with the credit the card received. */
 export function matchCardBills(
   transactions: Transaction[],
   accountById: ReadonlyMap<string, FinancialAccount>
 ): { named: TxPair[]; unnamed: (taken: ReadonlySet<string>) => TxPair[] } {
-  const credits = transactions.filter(
-    (tx) =>
-      accountById.get(tx.accountId)?.type === 'CREDIT_CARD' &&
-      tx.type === 'INCOME' &&
-      /pagamento\s+recebido/.test(bankText(tx))
-  );
+  const credits = transactions.filter((tx) => isCardCredit(tx, accountById.get(tx.accountId)));
   const payments = transactions.filter(
     (tx) => tx.type === 'EXPENSE' && isOwnBankAccount(accountById.get(tx.accountId))
   );
-  const institutions = new Set(
-    [...accountById.values()].flatMap((a) => tokenize(a.institutionName))
-  );
+  const institutions = getInstitutionWords(accountById.values());
   const named = matchOneToOne(
     payments.filter((tx) => CARD_BILL_RE.test(bankText(tx))),
     credits,
@@ -451,19 +477,34 @@ export function matchCardBills(
  * known and nobody was asked. Movements that explain themselves are not halves: savings
  * sweep, cofrinhos, card bills and what a rule of the user marks as internal.
  */
-export function findOrphanTransferHalves(state: FinanceState): Transaction[] {
+export const findOrphanTransferHalves = keepByPick(
+  ({ transactions, accounts }: FinanceState) => {
+    const accountById = new Map(accounts.map((a) => [a.id, a]));
+    const institutions = getInstitutionWords(accounts);
+    return transactions.filter((tx) => {
+      if (tx.isInternalTransfer) return true;
+      if (tx.type === 'INCOME') return isCardCredit(tx, accountById.get(tx.accountId));
+      if (tx.type !== 'EXPENSE' || !isOwnBankAccount(accountById.get(tx.accountId))) return false;
+      return CARD_BILL_RE.test(bankText(tx)) || looksLikeCardPayment(bankText(tx), institutions);
+    });
+  },
+  findOrphans,
+  (state) => [state.accounts, state.rules, getOwnTransferPairs(state)]
+);
+
+/** `transactions`: at least the internal ones, the payments that may be of a card and what the cards received. */
+function findOrphans(transactions: Transaction[], state: FinanceState): Transaction[] {
   const accountById = new Map(state.accounts.map((a) => [a.id, a]));
-  const { pairs } = pairOwnTransfers(state.transactions, accountById, state);
   const explained = new Set(
-    pairs
+    getOwnTransferPairs(state)
       .filter((p) => p.out.isInternalTransfer && p.in.isInternalTransfer)
       .flatMap((p) => [p.out.id, p.in.id])
   );
-  for (const p of matchCardBills(state.transactions, accountById).unnamed(explained)) {
+  for (const p of matchCardBills(transactions, accountById).unnamed(explained)) {
     explained.add(p.out.id);
   }
   const internalRules = state.rules.filter((r) => r.action.markInternalTransfer);
-  const loose = state.transactions.filter(
+  const loose = transactions.filter(
     (tx) =>
       tx.isInternalTransfer &&
       tx.type !== 'TRANSFER' &&
@@ -486,16 +527,18 @@ export function findOrphanTransferHalves(state: FinanceState): Transaction[] {
 }
 
 /** A bank payment that names nobody, so it can be the other side of a card bill payment. */
-function looksLikeCardPayment(description: string, institutions: ReadonlySet<string>): boolean {
+const looksLikeCardPayment = (description: string, institutions: ReadonlySet<string>): boolean =>
+  getPaymentNames(description)?.every((t) => institutions.has(t)) ?? false;
+
+/** Whom a payment names, besides the usual words; null when it cannot be of a card. */
+const getPaymentNames = keepByText((description) => {
   const n = normText(description);
   if (!/\b(pagamento|pagto|pgto|pag|boleto|fatura|cartao|debito|deb|pix|ted|transferencia)\b/.test(n)) {
-    return false;
+    return null;
   }
-  if ([SALARY_RE, SWEEP_RE, COFRINHO_RE, CANCELLATION_RE, /\bqr\b/].some((re) => re.test(n))) return false;
-  return tokenize(n).every(
-    (t) => GENERIC_WORDS.has(t) || CARD_WORDS.has(t) || institutions.has(t)
-  );
-}
+  if ([SALARY_RE, SWEEP_RE, COFRINHO_RE, CANCELLATION_RE, /\bqr\b/].some((re) => re.test(n))) return null;
+  return tokenize(n).filter((t) => !GENERIC_WORDS.has(t) && !CARD_WORDS.has(t));
+});
 
 /**
  * Extra employer payments in Nov/Dec: whatever exceeds the usual number of salary credits

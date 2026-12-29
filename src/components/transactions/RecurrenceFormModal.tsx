@@ -1,4 +1,5 @@
 import React, { useLayoutEffect, useMemo, useState } from 'react';
+import { replacePrimaryTag } from '../../domain/replacePrimaryTag';
 import { round2 } from '../../domain/calculations';
 import { getBucketsFor, getTagsFor } from '../../domain/classification';
 import { currentMonth } from '../../domain/localDate';
@@ -275,7 +276,7 @@ export function RecurrenceFormModal({ target, onClose }: { target: RecurrenceTar
                   <p aria-live="polite" className="text-sm text-[var(--text-secondary)]">
                     {`Sua parte ${view?.current.payment ? 'neste mês' : 'deve ficar em cerca de'}${view?.current.payment ? ':' : ''} `}
                     <strong className="font-medium tabular-nums text-[var(--text-primary)]">
-                      {formatBRL(own, { masked })}
+                      {formatBRL(own, { decimals: 2, masked })}
                     </strong>
                   </p>
                 )}
@@ -355,7 +356,7 @@ export function RecurrenceFormModal({ target, onClose }: { target: RecurrenceTar
             <InlineSelect
               size="md"
               value={draft.tagIds[0] ?? ''}
-              onChange={(id) => set({ tagIds: id ? [id] : [] })}
+              onChange={(id) => set({ tagIds: replacePrimaryTag(draft.tagIds, id) })}
               ariaLabel="Tag da recorrência"
               className="h-10 w-full"
               options={[
@@ -407,7 +408,7 @@ export function RecurrenceFormModal({ target, onClose }: { target: RecurrenceTar
                             Desfazer
                           </button>
                         )}
-                        <span className="tabular-nums">{formatBRL(m.payment.own, { masked })}</span>
+                        <span className="tabular-nums">{formatBRL(m.payment.own, { decimals: 2, masked })}</span>
                       </>
                     ) : (
                       <InlineSelect
@@ -419,7 +420,7 @@ export function RecurrenceFormModal({ target, onClose }: { target: RecurrenceTar
                         onChange={(id) => set({ linked: { ...draft.linked, [m.month]: id } })}
                         options={options.map((tx) => ({
                           value: tx.id,
-                          label: `${formatDateBR(tx.date)}  ${formatBRL(tx.amount, { masked })}  ${tx.description}`,
+                          label: `${formatDateBR(tx.date)}  ${formatBRL(tx.amount, { decimals: 2, masked })}  ${tx.description}`,
                         }))}
                       />
                     )}

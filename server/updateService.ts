@@ -5,6 +5,7 @@ import path from 'node:path';
 import { getLatest, isNewer, parseNews, type AppVersionInfo, type CopyKind, type VersionNews } from '../src/domain/appVersion.ts';
 import { createBackup } from './backup.ts';
 import { getVault, hasDatabaseFile, hasVaultFile, loadStateWithMeta } from './db.ts';
+import { getSourceKey, saveBuilt } from './buildStamp.ts';
 import { clearUpdateError, readUpdateError, updatePaths, type ReadyUpdate } from './updateFiles.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -192,13 +193,16 @@ async function prepare(target: string): Promise<void> {
   assertUsable(target);
 
   phase = 'PREPARE';
-  const install = ['ci', '--omit=dev', '--no-audit', '--no-fund'];
+  // No package of the app needs a script to install, and a tampered one would run it with the user's access
+  const install = ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'];
   const inStaged = { cwd: paths.staged, timeoutMs: 10 * 60_000 };
   const npm = process.env.npm_execpath;
   try {
     if (npm && /npm-cli\.js$/.test(npm)) await run(process.execPath, [npm, ...install], inStaged);
     else await run(`npm ${install.join(' ')}`, [], { ...inStaged, shell: true });
+    const key = getSourceKey(paths.staged);
     await run(process.execPath, ['node_modules/vite/bin/vite.js', 'build'], inStaged);
+    saveBuilt(paths.staged, key);
   } catch {
     throw new Error('Não foi possível preparar a versão nova. O motivo está em .atualizacao/registro.txt.');
   }

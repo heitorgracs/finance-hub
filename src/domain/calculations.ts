@@ -1,4 +1,20 @@
-import { currentMonth, getBusinessDays, getNextBusinessDay, todayIso } from './localDate';
+import { currentMonth, getBusinessDays, getDayNumber, getNextBusinessDay, todayIso } from './localDate';
+import { findRefundedPurchase } from './refunds';
+import {
+  countStart,
+  createGrouping,
+  createKeeper,
+  createPicker,
+  createSharer,
+  getOrAdd,
+  getTransactionsByAccount,
+  getTransactionsByMonth,
+  groupBy,
+  isSameMap,
+  keepByPick,
+  keepByState,
+  keepByText,
+} from './stateCache';
 import type {
   B3AssetClass,
   B3DividendEvent,
@@ -64,8 +80,10 @@ export const ASSET_CLASS_COLORS: Record<B3AssetClass, string> = {
 };
 
 export function round2(value: number): number {
+  // The same for money in and out: half a cent goes away from zero
+  const cents = Math.round((Math.abs(value) + Number.EPSILON) * 100) / 100;
   // Adding 0 turns -0 into 0
-  return Math.round((value + Number.EPSILON) * 100) / 100 + 0;
+  return (value < 0 ? -cents : cents) + 0;
 }
 
 export function parseMonth(month: string): { year: number; monthIndex: number } {
@@ -162,6 +180,14 @@ export function isConsumptionExpense(
   return !isInvestmentAporte(tx, bucketMap);
 }
 
+const getTransactionsByInvoiceMonth = createGrouping((tx) => getTransactionEffectiveMonth(tx, 'invoice_month'));
+
+/** Every transaction of a month of the reports, in the order of the state. */
+function getEffectiveMonth(state: FinanceState, month: string): readonly Transaction[] {
+  const isByInvoice = state.preferences.creditCardReferenceMode === 'invoice_month';
+  return (isByInvoice ? getTransactionsByInvoiceMonth : getTransactionsByMonth)(state).get(month) ?? [];
+}
+
 export function getMonthTransactions(
   state: FinanceState,
   month: string,
@@ -169,10 +195,8 @@ export function getMonthTransactions(
 ): Transaction[] {
   const includeInternal = options?.includeInternal ?? false;
   const includeHidden = options?.includeHidden ?? false;
-  const mode = state.preferences.creditCardReferenceMode;
 
-  return state.transactions.filter((tx) => {
-    if (getTransactionEffectiveMonth(tx, mode) !== month) return false;
+  return getEffectiveMonth(state, month).filter((tx) => {
     if (!includeInternal && tx.isInternalTransfer) return false;
     if (!includeHidden && tx.isHiddenFromReports) return false;
     return true;
@@ -183,14 +207,14 @@ export function getMonthTransactions(
 // 0. Cofrinho Movements & Transaction Classification
 // ---------------------------------------------------------------------------
 
-function normalizeText(text: string): string {
-  return text
+export const normalizeText = keepByText((text) =>
+  text
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/\s+/g, ' ')
-    .trim();
-}
+    .trim()
+);
 
 export interface CofrinhoMovement {
   /** Signed from the cofrinho's side: positive when money goes in. */
@@ -199,18 +223,30 @@ export interface CofrinhoMovement {
   rawName: string;
 }
 
+const readMovement = keepByText((text) => {
+  const match = text.trim().match(/^dinheiro\s+(reservado|retirado)(?:\s+(.*))?$/i);
+  return match && { goesIn: match[1].toLowerCase() === 'reservado', rawName: (match[2] ?? '').trim() };
+});
+
 /** Reads "Dinheiro reservado X" / "Dinheiro retirado X"; null for anything else. */
 export function getCofrinhoMovement(tx: Transaction): CofrinhoMovement | null {
   // The bank's own text: a renamed movement, or part of one, is still a movement
-  const desc = (tx.pluggyOriginal?.description ?? tx.description).trim();
-  const match = desc.match(/^dinheiro\s+(reservado|retirado)(?:\s+(.*))?$/i);
-  if (!match) return null;
+  const read = readMovement(tx.pluggyOriginal?.description ?? tx.description);
+  if (!read) return null;
   const amount = round2(Math.abs(tx.amount));
-  return {
-    flow: match[1].toLowerCase() === 'reservado' ? amount : -amount,
-    rawName: (match[2] ?? '').trim(),
-  };
+  return { flow: read.goesIn ? amount : -amount, rawName: read.rawName };
 }
+
+/** Every movement of a cofrinho, in the order of the state. */
+export const getCofrinhoMoves = keepByPick(
+  createPicker(() => getCofrinhoMovement),
+  (moves) => moves.map((tx) => ({ tx, movement: getCofrinhoMovement(tx)! }))
+);
+
+/** What the bank pays on the money left in a checking account; never dividends of the B3. */
+const pickDailyYields = createPicker(
+  () => (tx) => tx.type === 'INCOME' && !getCofrinhoMovement(tx) && /^rendimentos$/i.test(tx.description.trim())
+);
 
 /** Finds the registered cofrinho by exact normalised name, then by exact alias. */
 export function createCofrinhoResolver(
@@ -251,14 +287,14 @@ function isCardPaymentCredit(tx: Transaction, cardIds: Set<string>): boolean {
 
 /** Refund on a credit card: it reduces expenses instead of counting as income. */
 export function isCardRefund(tx: Transaction, accounts: FinancialAccount[]): boolean {
-  const cardIds = getCardAccountIds(accounts);
-  return (
-    cardIds.has(tx.accountId) &&
-    isReportableTransaction(tx) &&
-    isRealIncome(tx) &&
-    !isCardPaymentCredit(tx, cardIds)
-  );
+  return isRefundOn(tx, getCardAccountIds(accounts));
 }
+
+const isRefundOn = (tx: Transaction, cardIds: Set<string>): boolean =>
+  cardIds.has(tx.accountId) &&
+  isReportableTransaction(tx) &&
+  isRealIncome(tx) &&
+  !isCardPaymentCredit(tx, cardIds);
 
 export type CashFlowKind = 'INCOME' | 'EXPENSE' | 'REFUND' | 'APORTE' | 'RESGATE';
 
@@ -274,78 +310,95 @@ export interface ClassifiedTransaction {
   covered?: number;
 }
 
+/** Keeps what only the movements of the cofrinhos decide. */
+function keepByMoves<T>(
+  work: (state: FinanceState) => T,
+  partsOf: (state: FinanceState) => readonly unknown[] = () => []
+): (state: FinanceState) => T {
+  const keep = createKeeper<T>();
+  return (state) => keep(getCofrinhoMoves(state), [state.cofrinhos, ...partsOf(state)], () => work(state));
+}
+
+/** What a transaction moved in a cofrinho, by its id. */
+export const getMovementsById = keepByMoves(
+  (state): ReadonlyMap<string, CofrinhoMovement> =>
+    new Map(getCofrinhoMoves(state).map(({ tx, movement }) => [tx.id, movement]))
+);
+
 /**
  * Money that left a cofrinho under one name and came back to it the same day under another: the
  * bank's way of replacing it. Nothing really moved, so there is nothing to ask about.
  */
-function getSuccessionMoves(state: FinanceState): Set<string> {
+const getSuccessionMoves = keepByMoves((state: FinanceState): Set<string> => {
   const ids = new Set<string>();
   if (!state.cofrinhos?.some((c) => c.sourceAliases?.length)) return ids;
   const resolve = createCofrinhoResolver(state.cofrinhos);
-  const moves = state.transactions.flatMap((tx) => {
-    const movement = getCofrinhoMovement(tx);
-    const id = movement && !tx.reserveUse ? resolve(movement.rawName)?.id : undefined;
-    return movement && id ? [{ tx, id, flow: movement.flow, name: normalizeText(movement.rawName) }] : [];
+  const moves = getCofrinhoMoves(state).flatMap(({ tx, movement }) => {
+    const id = tx.reserveUse ? undefined : resolve(movement.rawName)?.id;
+    return id ? [{ tx, id, flow: movement.flow, name: normalizeText(movement.rawName) }] : [];
   });
+  const byDay = groupBy(moves, (m) => m.tx.date.slice(0, 10));
   for (const out of moves.filter((m) => m.flow < 0)) {
-    const into = moves.find(
-      (m) =>
-        m.flow === -out.flow &&
-        m.id === out.id &&
-        m.name !== out.name &&
-        m.tx.date.slice(0, 10) === out.tx.date.slice(0, 10) &&
-        !ids.has(m.tx.id)
-    );
+    const into = byDay
+      .get(out.tx.date.slice(0, 10))!
+      .find((m) => m.flow === -out.flow && m.id === out.id && m.name !== out.name && !ids.has(m.tx.id));
     if (into) ids.add(out.tx.id).add(into.tx.id);
   }
   return ids;
-}
+});
 
 /** Withdrawals from cofrinhos of other people, by transaction id. */
-function getThirdPartyWithdrawals(state: FinanceState): Map<string, Transaction> {
+const getThirdPartyWithdrawals = keepByMoves((state: FinanceState): Map<string, Transaction> => {
   const resolve = createCofrinhoResolver(state.cofrinhos);
   const replaced = getSuccessionMoves(state);
   return new Map(
-    state.transactions.flatMap((tx) => {
-      const movement = replaced.has(tx.id) ? null : getCofrinhoMovement(tx);
-      const isTheirs = movement && movement.flow < 0 && resolve(movement.rawName)?.excludeFromTotals;
+    getCofrinhoMoves(state).flatMap(({ tx, movement }) => {
+      const isTheirs = !replaced.has(tx.id) && movement.flow < 0 && resolve(movement.rawName)?.excludeFromTotals;
       return isTheirs ? [[tx.id, tx] as const] : [];
     })
   );
-}
+});
+
+const shareDeposits = createSharer<ReadonlyMap<string, string>>(isSameMap);
 
 /** Deposits into cofrinhos of other people: transaction id -> owner. */
-export function getThirdPartyDeposits(state: FinanceState): Map<string, string> {
+export const getThirdPartyDeposits = keepByMoves((state: FinanceState): ReadonlyMap<string, string> => {
   const deposits = new Map<string, string>();
   if (!state.cofrinhos?.some((c) => c.excludeFromTotals)) return deposits;
   const resolve = createCofrinhoResolver(state.cofrinhos);
   const replaced = getSuccessionMoves(state);
-  for (const tx of state.transactions) {
-    const movement = replaced.has(tx.id) ? null : getCofrinhoMovement(tx);
-    const cofrinho = movement && movement.flow > 0 ? resolve(movement.rawName) : null;
+  for (const { tx, movement } of getCofrinhoMoves(state)) {
+    const cofrinho = movement.flow > 0 && !replaced.has(tx.id) ? resolve(movement.rawName) : null;
     if (cofrinho?.excludeFromTotals) deposits.set(tx.id, getCofrinhoOwner(cofrinho));
   }
-  return deposits;
-}
+  return shareDeposits(deposits);
+});
 
 /** Transactions the app cannot settle without an answer from the user. */
-export function getPendingTransactions(state: FinanceState): Transaction[] {
-  const covers = getCoverSuggestions(state);
-  const deposits = getThirdPartyDeposits(state);
-  return state.transactions.filter(
-    (tx) => tx.review || covers.has(tx.id) || (deposits.has(tx.id) && !tx.reserveUse)
-  );
-}
+export const getPendingTransactions = (state: FinanceState): Transaction[] =>
+  pickPending(state, getCoverSuggestions(state), getThirdPartyDeposits(state));
+
+const pickPending = createPicker(
+  (_state: FinanceState, covers: ReadonlyMap<string, CoverSuggestion>, deposits: ReadonlyMap<string, string>) => (tx) =>
+    tx.review || covers.has(tx.id) || (deposits.has(tx.id) && !tx.reserveUse)
+);
 
 export function isThirdPartyWithdrawal(state: FinanceState, id: string): boolean {
   return getThirdPartyWithdrawals(state).has(id);
 }
 
+/** What the user said that someone else paid, in part or not. */
+export const getCovered = keepByPick(
+  createPicker(() => (tx) => tx.coveredBy),
+  (linked): readonly Transaction[] => linked
+);
+
+const shareCovered = createSharer<ReadonlyMap<string, number>>(isSameMap);
+
 /** What others paid of each expense. A withdrawal never pays more than it took out. */
-export function getCoveredAmounts(state: FinanceState): Map<string, number> {
+export const getCoveredAmounts = keepByState((state: FinanceState): ReadonlyMap<string, number> => {
   const covered = new Map<string, number>();
-  const linked = state.transactions.filter((tx) => tx.coveredBy && tx.type === 'EXPENSE');
-  if (linked.length === 0) return covered;
+  const linked = getCovered(state).filter((tx) => tx.type === 'EXPENSE');
   const left = new Map([...getThirdPartyWithdrawals(state)].map(([id, tx]) => [id, round2(tx.amount)]));
   for (const tx of linked) {
     const amount = round2(Math.min(left.get(tx.coveredBy!) ?? 0, tx.amount));
@@ -353,8 +406,8 @@ export function getCoveredAmounts(state: FinanceState): Map<string, number> {
     covered.set(tx.id, amount);
     left.set(tx.coveredBy!, round2(left.get(tx.coveredBy!)! - amount));
   }
-  return covered;
-}
+  return shareCovered(covered);
+}, (state) => [state.cofrinhos]);
 
 export interface CoverSuggestion {
   withdrawalId: string;
@@ -370,8 +423,7 @@ export function getCofrinhoOwner(cofrinho: Pick<CofrinhoSnapshot, 'name' | 'owne
 
 /** Who paid part of an expense, from the withdrawal linked to it. */
 export function getCoverOwner(state: FinanceState, withdrawalId: string): string {
-  const tx = state.transactions.find((t) => t.id === withdrawalId);
-  const movement = tx && getCofrinhoMovement(tx);
+  const movement = getMovementsById(state).get(withdrawalId);
   const cofrinho = movement && createCofrinhoResolver(state.cofrinhos)(movement.rawName);
   return cofrinho ? getCofrinhoOwner(cofrinho) : 'Outra pessoa';
 }
@@ -380,13 +432,14 @@ export function getCoverOwner(state: FinanceState, withdrawalId: string): string
  * Expenses that may have been paid in part by someone else, by transaction id: the largest one
  * of the day money left their cofrinho. Only a suggestion, until the user answers.
  */
-export function getCoverSuggestions(state: FinanceState): Map<string, CoverSuggestion> {
+export const getCoverSuggestions = keepByState((state: FinanceState): ReadonlyMap<string, CoverSuggestion> => {
   const suggestions = new Map<string, CoverSuggestion>();
-  const used = new Set(state.transactions.flatMap((tx) => tx.coveredBy ?? []));
+  const used = new Set(getCovered(state).map((tx) => tx.coveredBy));
   const bucketMap = getBucketMap(state.buckets);
   for (const [withdrawalId, withdrawal] of getThirdPartyWithdrawals(state)) {
     if (used.has(withdrawalId)) continue;
-    const [largest] = state.transactions
+    const [largest] = getTransactionsByMonth(state)
+      .get(withdrawal.date.slice(0, 7))!
       .filter(
         (tx) =>
           tx.date === withdrawal.date &&
@@ -402,8 +455,12 @@ export function getCoverSuggestions(state: FinanceState): Map<string, CoverSugge
       owner: getCoverOwner(state, withdrawalId),
     });
   }
-  return suggestions;
-}
+  return shareSuggestions(suggestions);
+}, (state) => [state.cofrinhos, state.buckets]);
+
+const shareSuggestions = createSharer<ReadonlyMap<string, CoverSuggestion>>(
+  (a, b) => JSON.stringify([...a]) === JSON.stringify([...b])
+);
 
 /** INVESTMENT bucket that receives cofrinhos and brokerage movements without a valid bucket. */
 function getDefaultInvestmentBucketId(buckets: BudgetBucket[]): string | null {
@@ -414,63 +471,17 @@ function getDefaultInvestmentBucketId(buckets: BudgetBucket[]): string | null {
   );
 }
 
-const REFUND_STOP_WORDS = new Set([
-  'estorno',
-  'estornado',
-  'estornada',
-  'cancelamento',
-  'cancelado',
-  'cancelada',
-  'devolucao',
-  'reembolso',
-  'compra',
-  'credito',
-  'cartao',
-  'pagamento',
-  'parcela',
-  'parcial',
-]);
-
-function getMerchantWords(description: string): string[] {
-  return normalizeText(description)
-    .replace(/[^a-z0-9 ]/g, ' ')
-    .split(' ')
-    .filter((word) => word.length >= 4 && !REFUND_STOP_WORDS.has(word));
-}
-
-/** Most recent purchase a card refund can belong to, so both share bucket and tags. */
-function findRefundedPurchase(state: FinanceState, refund: Transaction): Transaction | null {
-  const words = [...new Set(getMerchantWords(refund.description))];
-  let best: Transaction | null = null;
-  let bestScore = 0;
-  for (const tx of state.transactions) {
-    if (
-      tx.accountId !== refund.accountId ||
-      tx.type !== 'EXPENSE' ||
-      !isReportableTransaction(tx) ||
-      tx.date > refund.date ||
-      tx.amount < refund.amount - 0.05
-    ) {
-      continue;
-    }
-    const sameAmount = Math.abs(tx.amount - refund.amount) <= 0.05;
-    const purchaseWords = new Set(getMerchantWords(tx.description));
-    // One generic word in common ("loja", "mercado") does not make it the same merchant.
-    const shared = words.filter((word) => purchaseWords.has(word)).length;
-    const sameMerchant = shared > 0 && shared * 2 >= words.length;
-    const score = sameMerchant
-      ? shared * 2 + (sameAmount ? 1 : 0)
-      : sameAmount && words.length === 0
-        ? 1
-        : 0;
-    if (score === 0) continue;
-    if (score > bestScore || (score === bestScore && best && tx.date > best.date)) {
-      best = tx;
-      bestScore = score;
-    }
-  }
-  return best;
-}
+/** What the classification reads besides the transactions, for whoever keeps something made from it. */
+export const readsClassification = (state: FinanceState) => [
+  state.accounts,
+  state.buckets,
+  state.cofrinhos,
+  state.preferences.creditCardReferenceMode,
+];
+const getClassifiedMonths = keepByState(
+  (_state: FinanceState) => new Map<string, readonly ClassifiedTransaction[]>(),
+  readsClassification
+);
 
 /**
  * Single reading of the month used by every report. Internal, hidden, card payments and
@@ -479,6 +490,28 @@ function findRefundedPurchase(state: FinanceState, refund: Transaction): Transac
 export function classifyMonthTransactions(
   state: FinanceState,
   month: string
+): readonly ClassifiedTransaction[] {
+  return getOrAdd(getClassifiedMonths(state), month, () => {
+    const transactions = getEffectiveMonth(state, month);
+    const cardIds = getCardAccountIds(state.accounts);
+    const cards = [...cardIds].join();
+    const refunds = keepRefunds(transactions, [cards], () => transactions.filter((tx) => isRefundOn(tx, cardIds)));
+    // The purchase behind a refund may be of any month
+    const purchases = refunds.map((tx) => findRefundedPurchase(state, tx));
+    const parts = [cards, state.buckets, getCoveredAmounts(state), getThirdPartyDeposits(state), ...purchases];
+    return keepClassified(transactions, parts, () =>
+      classifyMonth(state, month, new Map(refunds.map((tx, i) => [tx, purchases[i]])))
+    );
+  });
+}
+
+const keepRefunds = createKeeper<Transaction[]>();
+const keepClassified = createKeeper<ClassifiedTransaction[]>();
+
+function classifyMonth(
+  state: FinanceState,
+  month: string,
+  purchaseOf: ReadonlyMap<Transaction, Transaction | null>
 ): ClassifiedTransaction[] {
   const bucketMap = getBucketMap(state.buckets);
   const cardIds = getCardAccountIds(state.accounts);
@@ -506,7 +539,7 @@ export function classifyMonthTransactions(
       });
     } else if (isRealIncome(tx)) {
       if (cardIds.has(tx.accountId)) {
-        const purchase = findRefundedPurchase(state, tx);
+        const purchase = purchaseOf.get(tx);
         result.push({
           tx,
           kind: 'REFUND',
@@ -620,19 +653,22 @@ export function getMonthlyCofrinhoNetFlow(
 
 /**
  * Daily CDI factor for a month. The Central Bank publishes the running month as a partial
- * figure and we do not store when it was read. The whole series is replaced on each sync, so
- * a month is known to be complete only when a later one exists. The last point is never
- * trusted: the latest complete month stands in for it, and for any month without data.
+ * figure. The whole series is replaced on each sync, so a month is known to be complete when a
+ * later one exists or when it was read after its end. The last point is not trusted otherwise:
+ * the latest complete month stands in for it, and for any month without data.
  */
-function getDailyCdiRate(benchmarks: BenchmarkPoint[], month: string): number {
+function createDailyCdi(benchmarks: BenchmarkPoint[]): (month: string) => number {
   const known = benchmarks
     .filter((b) => Number.isFinite(b.cdiMonthly) && b.cdiMonthly > 0)
     .sort((a, b) => b.month.localeCompare(a.month));
-  const complete = known.slice(1);
-  const point = complete.find((b) => b.month === month) ?? complete[0] ?? known[0];
-  if (!point) return 0;
-  const days = getBusinessDays(point.month).length;
-  return Math.pow(1 + point.cdiMonthly / 100, 1 / days) - 1;
+  const complete = known.filter((b, i) => i > 0 || b.isComplete);
+  const byMonth = groupBy(complete, (b) => b.month);
+  return (month) => {
+    const point = byMonth.get(month)?.[0] ?? complete[0] ?? known[0];
+    if (!point) return 0;
+    const days = getBusinessDays(point.month).length;
+    return Math.pow(1 + point.cdiMonthly / 100, 1 / days) - 1;
+  };
 }
 
 export interface CofrinhoIncomeYieldItem {
@@ -642,105 +678,208 @@ export interface CofrinhoIncomeYieldItem {
   amount: number;
 }
 
-/** Cofrinhos of the user whose yield counts as income, each with its movements by date. */
-function getYieldingCofrinhos(state: FinanceState) {
-  const eligible = (state.cofrinhos ?? []).filter((c) => c.countYieldAsIncome && !c.excludeFromTotals);
-  const resolve = createCofrinhoResolver(state.cofrinhos);
-  const movements = new Map<string, Array<{ date: string; flow: number }>>();
-  for (const tx of eligible.length > 0 ? state.transactions : []) {
-    const movement = getCofrinhoMovement(tx);
-    const cofrinho = movement && resolve(movement.rawName);
-    if (!movement || !cofrinho) continue;
-    const list = movements.get(cofrinho.id) ?? [];
-    list.push({ date: tx.date.slice(0, 10), flow: movement.flow });
-    movements.set(cofrinho.id, list);
-  }
-  return eligible.map((snap) => ({
-    snap,
-    own: (movements.get(snap.id) ?? []).sort((a, b) => a.date.localeCompare(b.date)),
-  }));
+/** Movements of a cofrinho from the oldest, with what is asked of them day after day. */
+interface CofrinhoHistory {
+  snap: CofrinhoSnapshot;
+  own: CofrinhoFlow[];
+  /** What the first `n` movements add up to. */
+  sums: number[];
+  /** Each deposit, with what all of them add up to until it. */
+  deposits: { date: string; end: number }[];
+  /** After the first `n` movements: how many deposits there were, and how much of them was taken out. */
+  lots: { count: number; taken: number }[];
 }
 
 type CofrinhoFlow = { date: string; flow: number };
+const sortFlows = (flows: CofrinhoFlow[]) => flows.sort((a, b) => a.date.localeCompare(b.date));
 
-/** Net factor of one business day, after the tax due by the time without withdrawals. */
-function getDailyNetRate(
-  benchmarks: BenchmarkPoint[],
-  month: string,
-  snap: CofrinhoSnapshot,
-  own: CofrinhoFlow[],
-  lastDay: string
-): number {
-  const past = own.filter((m) => m.date <= lastDay);
-  const anchor = past.filter((m) => m.flow < 0).pop()?.date ?? past.find((m) => m.flow > 0)?.date;
-  const irPercent = getRegressiveIrInfo(
-    anchor ? computeCalendarDaysBetween(anchor, lastDay) : 0
-  ).currentRatePercent;
-  return getDailyCdiRate(benchmarks, month) * (getCdiPercent(snap) / 100) * (1 - irPercent / 100);
+function createHistory(snap: CofrinhoSnapshot, own: CofrinhoFlow[]): CofrinhoHistory {
+  const sums = [0];
+  for (const { flow } of own) sums.push(sums[sums.length - 1] + flow);
+  const deposits: CofrinhoHistory['deposits'] = [];
+  const lots: CofrinhoHistory['lots'] = [{ count: 0, taken: 0 }];
+  if (own.length > 0) {
+    // What the movements do not explain, yield or older deposits, is at least as old as the first of them
+    const known = snap.lastUpdatedDate ? countUntil(own, snap.lastUpdatedDate.slice(0, 10)) : own.length;
+    const rest = snap.currentBalance - sums[known];
+    if (rest > 0) deposits.push({ date: own[0].date, end: rest });
+    lots[0].count = deposits.length;
+  }
+  let taken = 0;
+  for (const { date, flow } of own) {
+    const total = deposits[deposits.length - 1]?.end ?? 0;
+    if (flow > 0) deposits.push({ date, end: total + flow });
+    // The oldest money leaves first, as the banks count it
+    else taken = Math.min(total, taken - flow);
+    lots.push({ count: deposits.length, taken });
+  }
+  // More left than the balance holds: money went out without a record, and the oldest goes first
+  const until = snap.lastUpdatedDate ? countUntil(own, snap.lastUpdatedDate.slice(0, 10)) : own.length;
+  const endOf = (lot: CofrinhoHistory['lots'][number]) => deposits[lot.count - 1]?.end ?? 0;
+  const excess = endOf(lots[until]) - lots[until].taken - snap.currentBalance;
+  if (excess > 0.005) for (const lot of lots) lot.taken = Math.min(endOf(lot), lot.taken + excess);
+  return { snap, own, sums, deposits, lots };
 }
 
-/** Net yield of a month up to `lastDay`, given the balance at the start of each day. */
-function sumDailyYield(
-  benchmarks: BenchmarkPoint[],
-  month: string,
-  snap: CofrinhoSnapshot,
-  own: CofrinhoFlow[],
-  lastDay: string,
-  balanceBefore: (day: string) => number
-): number {
-  const rate = getDailyNetRate(benchmarks, month, snap, own, lastDay);
-  return getBusinessDays(month)
-    .filter((day) => day <= lastDay)
-    .reduce((sum, day) => sum + Math.max(0, balanceBefore(day)) * rate, 0);
+interface CofrinhoTax {
+  ratePercent: number;
+  /** When the next deposit pays less, and what the whole pays then. Null when all pay the least. */
+  nextRatePercent: number | null;
+  daysToNext: number | null;
+}
+
+/** Income tax on what is in the cofrinho: each deposit pays by its own age. */
+function getCofrinhoTax({ own, deposits, lots }: CofrinhoHistory, day: string): CofrinhoTax {
+  const { count, taken } = lots[countUntil(own, day)];
+  const left: { days: number; amount: number }[] = [];
+  for (let i = countStart(deposits, (d) => d.end <= taken); i < count; i += 1) {
+    const from = Math.max(taken, deposits[i - 1]?.end ?? 0);
+    left.push({ days: computeCalendarDaysBetween(deposits[i].date, day), amount: deposits[i].end - from });
+  }
+  if (left.length === 0) left.push({ days: 0, amount: 1 });
+  const total = left.reduce((sum, lot) => sum + lot.amount, 0);
+  const getRate = (later: number) =>
+    left.reduce((sum, lot) => sum + lot.amount * getRegressiveIrInfo(lot.days + later).currentRatePercent, 0) / total;
+  const waits = left.flatMap((lot) => getRegressiveIrInfo(lot.days).daysToNextTier ?? []);
+  const daysToNext = waits.length > 0 ? waits.reduce((a, b) => Math.min(a, b)) : null;
+  return { ratePercent: getRate(0), nextRatePercent: daysToNext === null ? null : getRate(daysToNext), daysToNext };
+}
+
+const countBefore = (own: CofrinhoFlow[], day: string) => countStart(own, (m) => m.date < day);
+const countUntil = (own: CofrinhoFlow[], day: string) => countStart(own, (m) => m.date <= day);
+
+/** The history of a cofrinho run again, day by day, ending in the balance the bank reports. */
+interface YieldReplay {
+  /** What the bank paid, against what the rate says. */
+  scale: number;
+  /** What it had already yielded when each month began. */
+  before: Map<string, number>;
+  /** And on the day of the balance. */
+  total: number;
+}
+interface CofrinhoYields {
+  histories: CofrinhoHistory[];
+  dailyCdi: (month: string) => number;
+  /** By cofrinho and day of its balance. */
+  replays: Map<string, { value: YieldReplay | null }>;
+}
+
+const getCofrinhoYields = keepByMoves(
+  (state): CofrinhoYields => {
+    const resolve = createCofrinhoResolver(state.cofrinhos);
+    const movements = new Map<string, CofrinhoFlow[]>();
+    for (const { tx, movement } of getCofrinhoMoves(state)) {
+      const cofrinho = resolve(movement.rawName);
+      if (!cofrinho) continue;
+      getOrAdd(movements, cofrinho.id, () => []).push({ date: tx.date.slice(0, 10), flow: movement.flow });
+    }
+    return {
+      histories: (state.cofrinhos ?? []).map((snap) =>
+        createHistory(
+          snap,
+          sortFlows(movements.get(snap.id) ?? [])
+        )
+      ),
+      dailyCdi: createDailyCdi(state.benchmarks),
+      replays: new Map(),
+    };
+  },
+  (state) => [state.benchmarks]
+);
+
+/** Cofrinhos of the user whose yield counts as income. */
+const countsAsIncome = (snap: CofrinhoSnapshot) => Boolean(snap.countYieldAsIncome && !snap.excludeFromTotals);
+
+/** Net factor of one business day, after the tax due by the age of each deposit. */
+function getDailyNetRate(yields: CofrinhoYields, month: string, history: CofrinhoHistory, lastDay: string): number {
+  const { ratePercent } = getCofrinhoTax(history, lastDay);
+  return yields.dailyCdi(month) * (getCdiPercent(history.snap) / 100) * (1 - ratePercent / 100);
 }
 
 /**
- * When every movement of a cofrinho is known, its balance minus the movements is what it really
- * yielded. Returns how much the estimate must be scaled to match it, or null when the cofrinho
- * is older than the data (the difference is then money, not yield).
+ * Runs the whole history again when it is known since the first deposit, with the yield that joins
+ * the balance along the way: after some years it is much of it, and withdrawals take it too. The
+ * rate is adjusted until the end is the balance of the bank. Null when it would take a very
+ * different rate, a sign that part of the history is missing.
  */
-function getRealYieldScale(state: FinanceState, snap: CofrinhoSnapshot, own: CofrinhoFlow[], balanceDate: string) {
-  const known = own.filter((m) => m.date <= balanceDate);
-  if (known.length === 0 || known[0].flow <= 0) return null;
-  const real = round2(snap.currentBalance - known.reduce((sum, m) => sum + m.flow, 0));
-  const balanceBefore = (day: string) =>
-    known.reduce((sum, m) => (m.date < day ? sum + m.flow : sum), 0);
-  let estimate = 0;
+function replayYield(yields: CofrinhoYields, history: CofrinhoHistory, balanceDate: string): YieldReplay | null {
+  const { snap, own, sums } = history;
+  const known = countUntil(own, balanceDate);
+  if (known === 0 || own[0].flow <= 0) return null;
+  const real = round2(snap.currentBalance - sums[known]);
+
+  const months: { month: string; rate: number; sums: number[] }[] = [];
   const end = balanceDate.slice(0, 7);
-  for (let month = known[0].date.slice(0, 7); month <= end; month = shiftMonth(month, 1)) {
+  for (let month = own[0].date.slice(0, 7); month <= end; month = shiftMonth(month, 1)) {
     const lastDay = month === end ? balanceDate : `${month}-${getDaysInMonth(month)}`;
-    estimate += sumDailyYield(state.benchmarks, month, snap, own, lastDay, balanceBefore);
+    const days = getBusinessDays(month).filter((day) => day <= lastDay);
+    months.push({ month, rate: getDailyNetRate(yields, month, history, lastDay), sums: days.map((day) => sums[countBefore(own, day)]) });
   }
-  if (estimate < 1) return Math.abs(real) <= 1 ? 1 : null;
-  const scale = real / estimate;
-  return scale >= 0.3 && scale <= 3 ? scale : null;
+  const run = (scale: number, before?: Map<string, number>) => {
+    let total = 0;
+    for (const m of months) {
+      before?.set(m.month, total);
+      for (const sum of m.sums) total += Math.max(0, sum + total) * m.rate * scale;
+    }
+    return total;
+  };
+
+  let scale = 1;
+  if (run(1) < 1) {
+    if (Math.abs(real) > 1) return null;
+  } else {
+    let [low, high] = [0.3, 3];
+    if (real < run(low) || real > run(high)) return null;
+    for (let step = 0; step < 30; step += 1) {
+      scale = (low + high) / 2;
+      if (run(scale) < real) low = scale;
+      else high = scale;
+    }
+  }
+  const before = new Map<string, number>();
+  return { scale, total: run(scale, before), before };
 }
 
-/** Estimated net yield, per cofrinho, of those whose yield counts as income. */
+/** Estimated net yield, per cofrinho, of those whose yield counts as income or of the chosen ones. */
 export function getCofrinhoIncomeYieldItems(
   state: FinanceState,
   month: string,
-  today: string = todayIso()
+  today: string = todayIso(),
+  isChosen: (snap: CofrinhoSnapshot) => boolean = countsAsIncome
 ): CofrinhoIncomeYieldItem[] {
   const thisMonth = today.slice(0, 7);
-  if (month > thisMonth || getDailyCdiRate(state.benchmarks, month) <= 0) return [];
+  const yields = getCofrinhoYields(state);
+  if (month > thisMonth || yields.dailyCdi(month) <= 0) return [];
   const lastDay = month === thisMonth ? today : `${month}-${getDaysInMonth(month)}`;
 
-  return getYieldingCofrinhos(state).map(({ snap, own }) => {
+  return yields.histories.filter(({ snap }) => isChosen(snap)).map((history) => {
+    const { snap, own, sums } = history;
     const balanceDate = snap.lastUpdatedDate?.slice(0, 10) || today;
-    const scale = getRealYieldScale(state, snap, own, balanceDate);
-    // currentBalance is known at balanceDate: undo what came later in time, redo what came after it.
-    const balanceBefore = (day: string) =>
-      scale !== null
-        ? own.reduce((balance, m) => (m.date < day ? balance + m.flow : balance), 0)
-        : own.reduce((balance, m) => {
-            if (m.date <= balanceDate) return m.date >= day ? balance - m.flow : balance;
-            return m.date < day ? balance + m.flow : balance;
-          }, snap.currentBalance);
+    const { value: replay } = getOrAdd(yields.replays, `${snap.id}|${balanceDate}`, () => ({
+      value: replayYield(yields, history, balanceDate),
+    }));
+    const known = countUntil(own, balanceDate);
+    const balances = new Map<number, number>();
+    const start = replay ? (replay.before.get(month) ?? (month > balanceDate.slice(0, 7) ? replay.total : 0)) : 0;
+    let yielded = start;
+    const balanceBefore = (day: string) => {
+      const count = countBefore(own, day);
+      if (replay) return sums[count] + yielded;
+      // currentBalance is known at balanceDate: undo what came later in time, redo what came after it.
+      return getOrAdd(balances, count, () =>
+        count <= known
+          ? own.slice(count, known).reduce((balance, m) => balance - m.flow, snap.currentBalance)
+          : own.slice(known, count).reduce((balance, m) => balance + m.flow, snap.currentBalance)
+      );
+    };
+    const rate = getDailyNetRate(yields, month, history, lastDay) * (replay?.scale ?? 1);
+    for (const day of getBusinessDays(month)) {
+      if (day <= lastDay) yielded += Math.max(0, balanceBefore(day)) * rate;
+    }
     return {
       cofrinhoId: snap.id,
       purpose: snap.purpose ?? 'INVESTMENT',
-      amount: round2(sumDailyYield(state.benchmarks, month, snap, own, lastDay, balanceBefore) * (scale ?? 1)),
+      amount: round2(yielded - start),
     };
   });
 }
@@ -754,16 +893,18 @@ export function getCofrinhoYieldForecast(
   month: string,
   today: string = todayIso()
 ): CofrinhoIncomeYieldItem[] {
-  if (month < today.slice(0, 7) || getDailyCdiRate(state.benchmarks, month) <= 0) return [];
+  const yields = getCofrinhoYields(state);
+  if (month < today.slice(0, 7) || yields.dailyCdi(month) <= 0) return [];
   const days = getBusinessDays(month).filter((day) => day > today).length;
-  return getYieldingCofrinhos(state).map(({ snap, own }) => {
+  return yields.histories.filter(({ snap }) => countsAsIncome(snap)).map((history) => {
+    const { snap, own } = history;
     const balanceDate = snap.lastUpdatedDate?.slice(0, 10) || today;
     const balance = own.reduce((sum, m) => (m.date > balanceDate ? sum + m.flow : sum), snap.currentBalance);
     const lastDay = `${month}-${getDaysInMonth(month)}`;
     return {
       cofrinhoId: snap.id,
       purpose: snap.purpose ?? 'INVESTMENT',
-      amount: round2(Math.max(0, balance) * days * getDailyNetRate(state.benchmarks, month, snap, own, lastDay)),
+      amount: round2(Math.max(0, balance) * days * getDailyNetRate(yields, month, history, lastDay)),
     };
   });
 }
@@ -793,6 +934,20 @@ function getCofrinhoTotals(state: FinanceState, month: string, today: string) {
     yieldIncome: round2(investmentYield + savingsYield),
     invested: round2(flow.netFlow + investmentYield),
     saved: round2(flow.savingsNetFlow + savingsYield),
+  };
+}
+
+/**
+ * What the screens call "Guardado" and "Investido". Every own cofrinho is money saved, whatever
+ * goal it counts for: it can be taken out at any time. Shares, funds, bonds and CDBs are invested.
+ * The goals in Orçamento follow the purpose of each cofrinho instead.
+ */
+export function splitPutAside(
+  s: Pick<MonthlySummary, 'guardado' | 'investCofrinhos' | 'investimentos'>
+): { saved: number; invested: number } {
+  return {
+    saved: round2(s.guardado + s.investCofrinhos),
+    invested: round2(s.investimentos - s.investCofrinhos),
   };
 }
 
@@ -828,7 +983,6 @@ export interface MonthlySummary {
   /** Refunds on credit cards, already subtracted from `despesas`. */
   estornosCartao: number;
   transactionCount: number;
-  savingsRate: number;
   /** Net money moved to own SAVINGS cofrinhos, plus their estimated yield. Can be negative. */
   guardado: number;
   /**
@@ -878,11 +1032,24 @@ export function createIncomePartResolver(
   };
 }
 
+const getSummaries = keepByState(
+  (_state: FinanceState) => new Map<string, MonthlySummary>(),
+  (state) => [...readsClassification(state), state.tags, state.benchmarks]
+);
+
 export function getMonthlySummary(
   state: FinanceState,
   month: string,
   today: string = todayIso()
 ): MonthlySummary {
+  return getOrAdd(getSummaries(state), `${month}|${today}`, () => {
+    const parts = [month, today, getCofrinhoYields(state), classifyMonthTransactions(state, month), state.buckets, state.tags];
+    return keepSummary(getEffectiveMonth(state, month), parts, () => summarizeMonth(state, month, today));
+  });
+}
+const keepSummary = createKeeper<MonthlySummary>();
+
+function summarizeMonth(state: FinanceState, month: string, today: string): MonthlySummary {
   const cofrinhos = getCofrinhoTotals(state, month, today);
   const getIncomePart = createIncomePartResolver(state.tags);
   const parts = new Map<IncomePart['id'], IncomePart>();
@@ -978,7 +1145,6 @@ export function getMonthlySummary(
     investMetas,
     estornosCartao: round2(estornosCartao),
     transactionCount: getMonthTransactions(state, month).length,
-    savingsRate: receitas > 0 ? round2((investimentos / receitas) * 100) : 0,
     guardado,
     cofrinhosYieldIncome: cofrinhos.yieldIncome,
     incomeParts,
@@ -1198,7 +1364,14 @@ export function getTagBreakdown(
     })
     .sort((a, b) => b.amount - a.amount);
 
+  // Cents lost when an amount is split between tags go to the largest of them
   untaggedAmount = round2(untaggedAmount);
+  const lost = round2(total - untaggedAmount - taggedRows.reduce((sum, row) => sum + row.amount, 0));
+  if (lost !== 0 && taggedRows.length > 0) {
+    const [largest] = taggedRows;
+    largest.amount = round2(largest.amount + lost);
+    largest.percentage = total > 0 ? round2((largest.amount / total) * 100) : 0;
+  }
   const rows = [...taggedRows];
   if (untaggedIds.length > 0) {
     rows.push({
@@ -1547,6 +1720,10 @@ export function getInvoiceMonthForDate(
   return shiftMonth(month, closesNextMonth + dueMonthAfterClosing);
 }
 
+/** Month of the bill a transaction of the card is in: the bank's own, when it says. */
+export const getBillMonth = (tx: Transaction, card: FinancialAccount): string =>
+  tx.invoiceMonth || getInvoiceMonthForDate(tx.date, card);
+
 /**
  * Dates of the bill due in `month`. `closedAfter` and `dueBy` are the latest possible dates
  * when a day is unknown, so a bill is never called closed or overdue too early.
@@ -1659,128 +1836,145 @@ export function getCreditCardInvoices(
   state: FinanceState,
   referenceMonth: string = currentMonth(),
   today: string = todayIso()
-): CreditCardInvoicesGroup[] {
-  const cards = state.accounts.filter((acc) => acc.type === 'CREDIT_CARD');
-  const cardIds = getCardAccountIds(state.accounts);
+): readonly CreditCardInvoicesGroup[] {
+  return getOrAdd(getInvoices(state), `${referenceMonth}|${today}`, () =>
+    state.accounts.flatMap((card) => {
+      if (card.type !== 'CREDIT_CARD') return [];
+      const transactions = getTransactionsByAccount(state).get(card.id) ?? [];
+      const months = keepBillMonths(transactions, [card], () =>
+        groupBy(transactions, (tx) => getBillMonth(tx, card))
+      );
+      const extraMonth = months.has(referenceMonth) ? null : referenceMonth;
+      return [
+        keepInvoices(transactions, [card, today, extraMonth], () => buildInvoices(card, transactions, months, extraMonth, today)),
+      ];
+    })
+  );
+}
 
-  return cards.map((card) => {
-    const cardTxs = state.transactions.filter((tx) => tx.accountId === card.id);
-    const byMonth = new Map<string, Transaction[]>();
+const getInvoices = keepByState(
+  (_state: FinanceState) => new Map<string, readonly CreditCardInvoicesGroup[]>(),
+  (state) => [state.accounts]
+);
+const keepBillMonths = createKeeper<ReadonlyMap<string, Transaction[]>>();
+const keepInvoices = createKeeper<CreditCardInvoicesGroup>();
 
-    for (const tx of cardTxs) {
-      const billMonth = tx.invoiceMonth || getInvoiceMonthForDate(tx.date, card);
-      const list = byMonth.get(billMonth) ?? [];
-      list.push(tx);
-      byMonth.set(billMonth, list);
-    }
+function buildInvoices(
+  card: FinancialAccount,
+  cardTxs: readonly Transaction[],
+  months: ReadonlyMap<string, Transaction[]>,
+  extraMonth: string | null,
+  today: string
+): CreditCardInvoicesGroup {
+  const cardIds = new Set([card.id]);
+  const byMonth = new Map(months);
 
-    let accumulatingMonth = today.slice(0, 7);
-    while (getBillDates(accumulatingMonth, card).closedAfter < today) {
-      accumulatingMonth = shiftMonth(accumulatingMonth, 1);
-    }
+  let accumulatingMonth = today.slice(0, 7);
+  while (getBillDates(accumulatingMonth, card).closedAfter < today) {
+    accumulatingMonth = shiftMonth(accumulatingMonth, 1);
+  }
 
-    for (const month of [referenceMonth, accumulatingMonth]) {
-      if (!byMonth.has(month)) byMonth.set(month, []);
-    }
+  for (const month of [extraMonth, accumulatingMonth]) {
+    if (month && !byMonth.has(month)) byMonth.set(month, []);
+  }
 
-    let unusedCredit = 0;
-    const drafts: BillDraft[] = Array.from(byMonth.entries())
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([billMonth, txs]) => {
-        const sortedTxs = [...txs].sort((a, b) => b.date.localeCompare(a.date));
-        let totalAmount = 0;
-        let ignoredAmount = 0;
-        let ignoredCount = 0;
+  let unusedCredit = 0;
+  const drafts: BillDraft[] = Array.from(byMonth.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([billMonth, txs]) => {
+      const sortedTxs = [...txs].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+      let totalAmount = 0;
+      let ignoredAmount = 0;
+      let ignoredCount = 0;
 
-        for (const tx of sortedTxs) {
-          if (tx.isHiddenFromReports || isCardPaymentCredit(tx, cardIds) || tx.isInternalTransfer) {
-            ignoredAmount += tx.amount;
-            ignoredCount += 1;
-          } else if (tx.type === 'EXPENSE') {
-            totalAmount += tx.amount;
-          } else if (tx.type === 'INCOME') {
-            // Refund on the card reduces the bill
-            totalAmount -= tx.amount;
-          }
+      for (const tx of sortedTxs) {
+        if (tx.isHiddenFromReports || isCardPaymentCredit(tx, cardIds) || tx.isInternalTransfer) {
+          ignoredAmount += tx.amount;
+          ignoredCount += 1;
+        } else if (tx.type === 'EXPENSE') {
+          totalAmount += tx.amount;
+        } else if (tx.type === 'INCOME') {
+          // Refund on the card reduces the bill
+          totalAmount -= tx.amount;
         }
+      }
 
-        // A refund larger than its bill is credit for the following ones.
-        const purchases = round2(Math.max(0, totalAmount));
-        const refundLeft = round2(Math.max(0, -totalAmount));
-        const creditFromPrevious = round2(Math.min(unusedCredit, purchases));
-        unusedCredit = round2(unusedCredit - creditFromPrevious + refundLeft);
+      // A refund larger than its bill is credit for the following ones.
+      const purchases = round2(Math.max(0, totalAmount));
+      const refundLeft = round2(Math.max(0, -totalAmount));
+      const creditFromPrevious = round2(Math.min(unusedCredit, purchases));
+      unusedCredit = round2(unusedCredit - creditFromPrevious + refundLeft);
 
-        return {
-          id: `bill-${card.id}-${billMonth}`,
-          accountId: card.id,
-          month: billMonth,
-          ...getBillDates(billMonth, card),
-          bankTotal: card.bankBills?.find((bill) => bill.month === billMonth)?.totalAmount,
-          totalAmount: round2(purchases - creditFromPrevious),
-          creditFromPrevious,
-          ignoredAmount: round2(ignoredAmount),
-          transactionCount: sortedTxs.length - ignoredCount,
-          ignoredCount,
-          transactions: sortedTxs,
-        };
-      });
-
-    const payments = cardTxs.filter((tx) => isCardPaymentCredit(tx, cardIds));
-    const { paid, assumed, paidOn } = allocateCardPayments(drafts, payments, today);
-
-    const billsAsc: CreditCardBillWithPayments[] = drafts.map(({ closedAfter, dueBy, ...draft }) => {
-      const assumedPaid = draft.totalAmount > 0 && assumed.has(draft.month);
-      const paidAmount = assumedPaid ? draft.totalAmount : (paid.get(draft.month) ?? 0);
-      const owed = round2(draft.totalAmount - paidAmount);
-      const covered = owed <= 0.05;
-      const closed = today > closedAfter;
-      const status: CreditCardBill['status'] =
-        covered && (draft.totalAmount > 0 || closed) ? 'PAID' : closed ? 'CLOSED' : 'OPEN';
       return {
-        ...draft,
-        status,
-        paidAmount,
-        remainingAmount: covered ? 0 : owed,
-        // With no payment in sight, a bill past its due date counts as paid on it
-        paidOn: covered ? (paidOn.get(draft.month) ?? (dueBy < today ? dueBy : undefined)) : undefined,
-        assumedPaid,
-        ...(assumedPaid
-          ? {
-              assumedPaidReason:
-                payments.length === 0
-                  ? ('NO_PAYMENT_DATA' as const)
-                  : ('BEFORE_FIRST_PAYMENT' as const),
-            }
-          : {}),
+        id: `bill-${card.id}-${billMonth}`,
+        accountId: card.id,
+        month: billMonth,
+        ...getBillDates(billMonth, card),
+        bankTotal: card.bankBills?.find((bill) => bill.month === billMonth)?.totalAmount,
+        totalAmount: round2(purchases - creditFromPrevious),
+        creditFromPrevious,
+        ignoredAmount: round2(ignoredAmount),
+        transactionCount: sortedTxs.length - ignoredCount,
+        ignoredCount,
+        transactions: sortedTxs,
       };
     });
 
-    const unpaidBills = billsAsc.filter((b) => b.remainingAmount > 0);
-    const openBill =
-      unpaidBills[0] ?? billsAsc.find((b) => b.month === accumulatingMonth) ?? null;
-    const futureBills = unpaidBills.slice(1);
-    const allBills = [...billsAsc].reverse();
-    const historicalBills = allBills.filter((b) => b.status === 'PAID' && b !== openBill);
+  const payments = cardTxs.filter((tx) => isCardPaymentCredit(tx, cardIds));
+  const { paid, assumed, paidOn } = allocateCardPayments(drafts, payments, today);
 
-    const totalUnpaid = round2(unpaidBills.reduce((sum, b) => sum + b.remainingAmount, 0));
-
-    const creditLimitUsagePercent =
-      card.creditLimit && card.creditLimit > 0
-        ? round2((totalUnpaid / card.creditLimit) * 100)
-        : 0;
-
+  const billsAsc: CreditCardBillWithPayments[] = drafts.map(({ closedAfter, dueBy, ...draft }) => {
+    const assumedPaid = draft.totalAmount > 0 && assumed.has(draft.month);
+    const paidAmount = assumedPaid ? draft.totalAmount : (paid.get(draft.month) ?? 0);
+    const owed = round2(draft.totalAmount - paidAmount);
+    const covered = owed <= 0.05;
+    const closed = today > closedAfter;
+    const status: CreditCardBill['status'] =
+      covered && (draft.totalAmount > 0 || closed) ? 'PAID' : closed ? 'CLOSED' : 'OPEN';
     return {
-      account: card,
-      openBill,
-      futureBills,
-      historicalBills,
-      allBills,
-      totalUnpaid,
-      creditLimitUsagePercent,
-      hasKnownPayments: payments.length > 0,
-      unusedCredit,
+      ...draft,
+      status,
+      paidAmount,
+      remainingAmount: covered ? 0 : owed,
+      // With no payment in sight, a bill past its due date counts as paid on it
+      paidOn: covered ? (paidOn.get(draft.month) ?? (dueBy < today ? dueBy : undefined)) : undefined,
+      assumedPaid,
+      ...(assumedPaid
+        ? {
+            assumedPaidReason:
+              payments.length === 0
+                ? ('NO_PAYMENT_DATA' as const)
+                : ('BEFORE_FIRST_PAYMENT' as const),
+          }
+        : {}),
     };
   });
+
+  const unpaidBills = billsAsc.filter((b) => b.remainingAmount > 0);
+  const openBill =
+    unpaidBills[0] ?? billsAsc.find((b) => b.month === accumulatingMonth) ?? null;
+  const futureBills = unpaidBills.slice(1);
+  const allBills = [...billsAsc].reverse();
+  const historicalBills = allBills.filter((b) => b.status === 'PAID' && b !== openBill);
+
+  const totalUnpaid = round2(unpaidBills.reduce((sum, b) => sum + b.remainingAmount, 0));
+
+  const creditLimitUsagePercent =
+    card.creditLimit && card.creditLimit > 0
+      ? round2((totalUnpaid / card.creditLimit) * 100)
+      : 0;
+
+  return {
+    account: card,
+    openBill,
+    futureBills,
+    historicalBills,
+    allBills,
+    totalUnpaid,
+    creditLimitUsagePercent,
+    hasKnownPayments: payments.length > 0,
+    unusedCredit,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1951,6 +2145,8 @@ export interface CashFlowB3Bridge {
   month: string;
   aportesNovos: number;
   aportesBolsa: number;
+  /** What each amount of the sentence is made of. */
+  ids: { stocks: string[]; cofrinhos: string[]; withdrawn: string[] };
   aportesCofrinhos: number;
   resgatesCofrinhos: number;
   proventosReinvestidos: number;
@@ -2031,10 +2227,12 @@ export function getInvestmentsAnalytics(
       0
     )
   );
-  const totalProfitLoss =
-    totalInvestedCost > 0 ? round2(valuedWithCost - totalInvestedCost) : 0;
-  const totalProfitLossPercent =
-    totalInvestedCost > 0 ? round2((totalProfitLoss / totalInvestedCost) * 100) : 0;
+  // A sold position has a negative cost, which must not shrink what the percentage is measured by
+  const costSize = round2(
+    state.b3Positions.reduce((sum, p) => sum + (p.averagePrice > 0 ? Math.abs(p.quantity) * p.averagePrice : 0), 0)
+  );
+  const totalProfitLoss = costSize > 0 ? round2(valuedWithCost - totalInvestedCost) : 0;
+  const totalProfitLossPercent = costSize > 0 ? round2((totalProfitLoss / costSize) * 100) : 0;
   const fixedIncomeAccumulatedYield = round2(
     state.b3Positions.reduce((sum, p) => sum + (p.accumulatedFixedYield ?? 0), 0)
   );
@@ -2045,7 +2243,7 @@ export function getInvestmentsAnalytics(
       const investedCost = hasCostBasis ? round2(pos.quantity * pos.averagePrice) : 0;
       const profitLoss = hasCostBasis ? round2(pos.netValue - investedCost) : 0;
       const profitLossPercent =
-        hasCostBasis && investedCost > 0 ? round2((profitLoss / investedCost) * 100) : 0;
+        investedCost !== 0 ? round2((profitLoss / Math.abs(investedCost)) * 100) : 0;
       const weightPercent =
         totalPortfolioValue > 0 ? round2((pos.netValue / totalPortfolioValue) * 100) : 0;
 
@@ -2194,8 +2392,10 @@ export function getInvestmentsAnalytics(
   const benchmarks6M = accumulateBenchmarks(base1A.slice(-6));
 
   // Cash-Flow <-> B3 & Cofrinhos Bridge for selected month
-  const { invested: cofrinhosInvested } = getCofrinhoTotals(state, month, today);
+  const { invested: cofrinhosInvested, flow: cofrinhoFlow } = getCofrinhoTotals(state, month, today);
   const reconciledTransactions: Transaction[] = [];
+  const stockIds: string[] = [];
+  const redeemedIds: string[] = [];
   let aportesBolsa = 0;
   let resgates = 0;
 
@@ -2203,6 +2403,7 @@ export function getInvestmentsAnalytics(
     if (kind !== 'APORTE' && kind !== 'RESGATE') continue;
     if (kind === 'APORTE') aportesBolsa += amount;
     else resgates += amount;
+    (kind === 'APORTE' ? stockIds : redeemedIds).push(tx.id);
     reconciledTransactions.push(tx);
   }
 
@@ -2251,6 +2452,11 @@ export function getInvestmentsAnalytics(
       resgates,
       aporteLiquidoReal,
       reconciledTransactions,
+      ids: {
+        stocks: stockIds,
+        cofrinhos: cofrinhoFlow.investedIds,
+        withdrawn: resgatesCofrinhos > 0 ? [...redeemedIds, ...cofrinhoFlow.investedIds] : redeemedIds,
+      },
       reinvestedDividends,
     },
   };
@@ -2315,15 +2521,12 @@ export interface CofrinhoYieldSummary {
   lastUpdatedDate?: string;
   excludeFromTotals: boolean;
   ownerLabel?: string;
-  estimatedDailyGross: number;
   estimatedDailyNet: number;
-  estimatedMonthlyNet: number;
   lastWithdrawalDate: string | null;
   daysWithoutWithdrawal: number;
   irRatePercent: number;
   nextIrRatePercent: number | null;
   daysToNextIrTier: number | null;
-  irProgressPercent: number;
   totalDeposited: number;
   totalWithdrawn: number;
   netFlow: number;
@@ -2352,8 +2555,6 @@ export interface YieldsAnalytics {
     totalReservesBalance: number;
     reservesCount: number;
     totalDailyNetYield: number;
-    totalMonthlyNetYield: number;
-    totalMonthlyGrossYield: number;
     cofrinhos: CofrinhoYieldSummary[];
     dailyYieldMonthTotal: number;
     dailyYieldAllTimeTotal: number;
@@ -2371,9 +2572,7 @@ export interface YieldsAnalytics {
     dividendsUpcoming: B3DividendEvent[];
     dividendsUpcomingTotal: number;
     portfolioRvValue: number;
-    yield12mPercent: number;
   };
-  totalMonthYield: number;
 }
 
 function parseCdiPercentFromLabel(rateLabel: string | undefined): number {
@@ -2391,17 +2590,16 @@ export interface RegressiveIrInfo {
   currentRatePercent: number;
   nextRatePercent: number | null;
   daysToNextTier: number | null;
-  progressPercent: number;
 }
 
-export function getRegressiveIrInfo(daysWithoutWithdrawal: number): RegressiveIrInfo {
-  const days = Math.max(0, Math.floor(daysWithoutWithdrawal));
+/** Income tax on fixed income by how many days the money has been there (Lei 11.033/2004). */
+export function getRegressiveIrInfo(age: number): RegressiveIrInfo {
+  const days = Math.max(0, Math.floor(age));
   if (days <= 180) {
     return {
       currentRatePercent: 22.5,
       nextRatePercent: 20,
       daysToNextTier: Math.max(1, 181 - days),
-      progressPercent: round2(Math.min(100, (days / 181) * 100)),
     };
   }
   if (days <= 360) {
@@ -2409,7 +2607,6 @@ export function getRegressiveIrInfo(daysWithoutWithdrawal: number): RegressiveIr
       currentRatePercent: 20,
       nextRatePercent: 17.5,
       daysToNextTier: Math.max(1, 361 - days),
-      progressPercent: round2(Math.min(100, ((days - 180) / 181) * 100)),
     };
   }
   if (days <= 720) {
@@ -2417,22 +2614,17 @@ export function getRegressiveIrInfo(daysWithoutWithdrawal: number): RegressiveIr
       currentRatePercent: 17.5,
       nextRatePercent: 15,
       daysToNextTier: Math.max(1, 721 - days),
-      progressPercent: round2(Math.min(100, ((days - 360) / 361) * 100)),
     };
   }
   return {
     currentRatePercent: 15,
     nextRatePercent: null,
     daysToNextTier: null,
-    progressPercent: 100,
   };
 }
 
 function computeCalendarDaysBetween(startIso: string, endIso: string): number {
-  const a = Date.parse(`${startIso.slice(0, 10)}T00:00:00Z`);
-  const b = Date.parse(`${endIso.slice(0, 10)}T00:00:00Z`);
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
-  return Math.max(0, Math.floor((b - a) / 86_400_000));
+  return Math.max(0, getDayNumber(endIso) - getDayNumber(startIso) || 0);
 }
 
 export function getYieldsAnalytics(
@@ -2459,70 +2651,54 @@ export function getYieldsAnalytics(
       deposited: number;
       withdrawn: number;
       count: number;
-      firstDepositDate: string | null;
       lastWithdrawalDate: string | null;
       lastDate: string | null;
+      flows: CofrinhoFlow[];
     }
   >();
 
-  const dailyYieldEvents: DailyYieldEvent[] = [];
-
-  for (const tx of state.transactions) {
-    const desc = tx.description.trim();
-
-    const movement = getCofrinhoMovement(tx);
-    if (movement) {
-      if (!movement.rawName) continue;
-      const registered = resolveCofrinho(movement.rawName);
-      const key = registered ? `id:${registered.id}` : normalizeText(movement.rawName);
-      const entry = cofrinhoMap.get(key) ?? {
-        name: registered?.name ?? movement.rawName,
-        deposited: 0,
-        withdrawn: 0,
-        count: 0,
-        firstDepositDate: null,
-        lastWithdrawalDate: null,
-        lastDate: null,
-      };
-      if (movement.flow >= 0) {
-        entry.deposited += tx.amount;
-        if (!entry.firstDepositDate || tx.date < entry.firstDepositDate) {
-          entry.firstDepositDate = tx.date;
-        }
-      } else {
-        entry.withdrawn += tx.amount;
-        if (!entry.lastWithdrawalDate || tx.date > entry.lastWithdrawalDate) {
-          entry.lastWithdrawalDate = tx.date;
-        }
+  for (const { tx, movement } of getCofrinhoMoves(state)) {
+    if (!movement.rawName) continue;
+    const registered = resolveCofrinho(movement.rawName);
+    const key = registered ? `id:${registered.id}` : normalizeText(movement.rawName);
+    const entry = cofrinhoMap.get(key) ?? {
+      name: registered?.name ?? movement.rawName,
+      deposited: 0,
+      withdrawn: 0,
+      count: 0,
+      lastWithdrawalDate: null,
+      lastDate: null,
+      flows: [],
+    };
+    entry.flows.push({ date: tx.date.slice(0, 10), flow: movement.flow });
+    if (movement.flow >= 0) {
+      entry.deposited += tx.amount;
+    } else {
+      entry.withdrawn += tx.amount;
+      if (!entry.lastWithdrawalDate || tx.date > entry.lastWithdrawalDate) {
+        entry.lastWithdrawalDate = tx.date;
       }
-      entry.count += 1;
-      if (!entry.lastDate || tx.date > entry.lastDate) {
-        entry.lastDate = tx.date;
-      }
-      cofrinhoMap.set(key, entry);
-      continue;
     }
-
-    // Strict filter: ONLY Mercado Pago / checking account CDI "Rendimentos" credits (never B3 JCP/dividends)
-    if (tx.type === 'INCOME' && /^rendimentos$/i.test(desc)) {
-      dailyYieldEvents.push({
-        id: tx.id,
-        date: tx.date,
-        amount: tx.amount,
-        description: desc,
-        accountId: tx.accountId,
-      });
+    entry.count += 1;
+    if (!entry.lastDate || tx.date > entry.lastDate) {
+      entry.lastDate = tx.date;
     }
+    cofrinhoMap.set(key, entry);
   }
 
-  // Official annual CDI rate from BCB benchmarks (12M accumulated); 0 without data
-  const latestBench =
-    state.benchmarks.length > 0
-      ? state.benchmarks[state.benchmarks.length - 1]
-      : null;
+  const dailyYieldEvents: DailyYieldEvent[] = pickDailyYields(state).map((tx) => ({
+    id: tx.id,
+    date: tx.date,
+    amount: tx.amount,
+    description: tx.description.trim(),
+    accountId: tx.accountId,
+  }));
+
+  // One year of the official monthly CDI, however many months are stored; 0 without data
+  const cdiYear = state.benchmarks.filter((b) => b.cdiMonthly > 0).slice(-12);
   const cdiAnnualRate =
-    latestBench && latestBench.cdiAccumulated > 0
-      ? round2(latestBench.cdiAccumulated)
+    cdiYear.length > 0
+      ? round2((cdiYear.reduce((all, b) => all * (1 + b.cdiMonthly / 100), 1) ** (12 / cdiYear.length) - 1) * 100)
       : 0;
   const dailyCdiRate = Math.pow(1 + cdiAnnualRate / 100, 1 / 252) - 1;
 
@@ -2530,25 +2706,17 @@ export function getYieldsAnalytics(
     balance: number,
     cdiPercent: number,
     lastWithdrawalDate: string | null,
-    firstDepositDate: string | null,
+    history: CofrinhoHistory,
     referenceDateIso: string
   ) => {
-    const anchorDate = lastWithdrawalDate ?? firstDepositDate;
-    const daysWithoutWithdrawal = anchorDate
-      ? computeCalendarDaysBetween(anchorDate, referenceDateIso)
-      : 0;
-    const ir = getRegressiveIrInfo(daysWithoutWithdrawal);
+    const tax = getCofrinhoTax(history, referenceDateIso);
     const grossDay = Math.max(0, balance) * dailyCdiRate * (cdiPercent / 100);
-    const netDay = grossDay * (1 - ir.currentRatePercent / 100);
     return {
-      daysWithoutWithdrawal,
-      irRatePercent: ir.currentRatePercent,
-      nextIrRatePercent: ir.nextRatePercent,
-      daysToNextIrTier: ir.daysToNextTier,
-      irProgressPercent: ir.progressPercent,
-      estimatedDailyGross: round2(grossDay),
-      estimatedDailyNet: round2(netDay),
-      estimatedMonthlyNet: round2(netDay * 21),
+      daysWithoutWithdrawal: lastWithdrawalDate ? computeCalendarDaysBetween(lastWithdrawalDate, referenceDateIso) : 0,
+      irRatePercent: round2(tax.ratePercent),
+      nextIrRatePercent: tax.nextRatePercent === null ? null : round2(tax.nextRatePercent),
+      daysToNextIrTier: tax.daysToNext,
+      estimatedDailyNet: round2(grossDay * (1 - tax.ratePercent / 100)),
     };
   };
 
@@ -2563,7 +2731,6 @@ export function getYieldsAnalytics(
         const item = cofrinhoMap.get(`id:${snap.id}`);
         const deposited = item?.deposited ?? 0;
         const withdrawn = item?.withdrawn ?? 0;
-        const firstDepositDate = item?.firstDepositDate ?? null;
         const lastWithdrawalDate = item?.lastWithdrawalDate ?? null;
 
         const cdiPercent = getCdiPercent(snap);
@@ -2576,7 +2743,7 @@ export function getYieldsAnalytics(
           balance,
           cdiPercent,
           lastWithdrawalDate,
-          firstDepositDate,
+          createHistory(snap, sortFlows(item?.flows ?? [])),
           refDate
         );
 
@@ -2621,7 +2788,7 @@ export function getYieldsAnalytics(
           Math.max(0, netFlow),
           cdiPercent,
           item.lastWithdrawalDate,
-          item.firstDepositDate,
+          createHistory({ currentBalance: netFlow } as CofrinhoSnapshot, sortFlows(item.flows)),
           today
         );
         return {
@@ -2647,12 +2814,6 @@ export function getYieldsAnalytics(
   const ownCofrinhosForYield = cofrinhos.filter((c) => !c.excludeFromTotals);
   const totalDailyNetYield = round2(
     ownCofrinhosForYield.reduce((sum, c) => sum + c.estimatedDailyNet, 0)
-  );
-  const totalMonthlyNetYield = round2(
-    ownCofrinhosForYield.reduce((sum, c) => sum + c.estimatedMonthlyNet, 0)
-  );
-  const totalMonthlyGrossYield = round2(
-    ownCofrinhosForYield.reduce((sum, c) => sum + c.estimatedDailyGross * 21, 0)
   );
 
   dailyYieldEvents.sort((a, b) => b.date.localeCompare(a.date));
@@ -2697,15 +2858,6 @@ export function getYieldsAnalytics(
   const portfolioRvValue = round2(
     rvPositions.reduce((sum, p) => sum + p.netValue, 0)
   );
-  const yield12mPercent =
-    portfolioRvValue > 0
-      ? round2((investments.dividends12mTotal / portfolioRvValue) * 100)
-      : 0;
-
-  const totalMonthYield = round2(
-    (totalMonthlyNetYield > 0 ? totalMonthlyNetYield : dailyYieldMonthTotal) +
-      investments.dividendsCurrentMonth
-  );
 
   return {
     month: selectedMonth,
@@ -2714,8 +2866,6 @@ export function getYieldsAnalytics(
       totalReservesBalance: effectiveReservesBalance,
       reservesCount: effectiveReservesCount,
       totalDailyNetYield,
-      totalMonthlyNetYield,
-      totalMonthlyGrossYield,
       cofrinhos,
       dailyYieldMonthTotal,
       dailyYieldAllTimeTotal,
@@ -2733,8 +2883,6 @@ export function getYieldsAnalytics(
       dividendsUpcoming: investments.dividendsUpcoming,
       dividendsUpcomingTotal: investments.dividendsUpcomingTotal,
       portfolioRvValue,
-      yield12mPercent,
     },
-    totalMonthYield,
   };
 }

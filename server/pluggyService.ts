@@ -18,6 +18,7 @@ import type {
   DebtContract,
   FinancialAccount,
   FinanceState,
+  ForeignValue,
   PluggyItemConnection,
   Tag,
   Transaction,
@@ -49,21 +50,18 @@ import {
   releaseBrokenPairs,
 } from '../src/domain/ownTransfers.ts';
 import { extractTicker } from './b3XlsxParser.ts';
-
-export const B3_STOCK_UNITS = new Set([
-  'TAEE11',
-  'SAPR11',
-  'KLBN11',
-  'SANB11',
-  'BPAC11',
-  'ENGI11',
-  'ALUP11',
-  'IGTI11',
-  'TRPL11',
-  'CPLE11',
-  'RNEW11',
-  'SULA11',
-]);
+import {
+  describeDoubtfulBond,
+  findSameHolding,
+  isFromSheet,
+  isSameBroker,
+  isSameGroup,
+  isSameQuantity,
+  isSameTicker,
+  matchBonds,
+} from './holdings.ts';
+import { fetchOfficialRates, type OfficialRate, type OfficialRates } from './quotesService.ts';
+import { isStockUnit } from './units.ts';
 
 const FALLBACK_INSTITUTION = 'Instituição';
 
@@ -90,8 +88,15 @@ export function resolveCleanInstitutionName(rawInstitution?: string | null, rawA
   if (combined.includes('mercado pago') || combined.includes('mercadopago')) {
     return 'Mercado Pago';
   }
-  if (/\b(rico|xp)\b/.test(combined)) {
+  // Its legal name also says XP
+  if (/\bclear\b/.test(combined)) {
+    return 'Clear';
+  }
+  if (/\brico\b/.test(combined)) {
     return 'Rico';
+  }
+  if (/\bxp\b/.test(combined)) {
+    return 'XP';
   }
   if (/\bcaixa\b/.test(combined)) {
     return 'Caixa';
@@ -100,6 +105,9 @@ export function resolveCleanInstitutionName(rawInstitution?: string | null, rawA
   if (!isPlaceholderInstitution(acc)) return acc;
   return inst || FALLBACK_INSTITUTION;
 }
+
+/** Brokers of the XP group write the same statement. */
+const isXpStatement = (institutionName?: string) => ['Rico', 'XP', 'Clear'].includes(institutionName ?? '');
 
 /** A connection is named after its accounts; an account with a generic name follows its siblings. */
 function cleanInstitutionNames(
@@ -128,11 +136,11 @@ function cleanInstitutionNames(
     connections: connections.map((conn) => {
       const names = known(conn.id);
       const institutionName =
-        ['Mercado Pago', 'Rico'].find((n) => names.includes(n)) ??
+        ['Mercado Pago', 'Rico', 'XP'].find((n) => names.includes(n)) ??
         names[0] ??
         resolveCleanInstitutionName(conn.institutionName);
       const category =
-        institutionName === 'Rico'
+        institutionName === 'Rico' || institutionName === 'XP'
           ? names.length > 0
             ? ('BROKERAGE' as const)
             : conn.category
@@ -150,7 +158,7 @@ export function resolveCleanAccountName(rawName?: string | null, isCard?: boolea
     .trim();
   const lower = cleaned.toLowerCase();
   if (lower === 'xp' || lower.startsWith('xp ')) {
-    return 'Rico';
+    return 'XP';
   }
   if (lower.includes('mercado pago')) {
     return isCard ? 'Cartão Mercado Pago' : 'Mercado Pago';
@@ -173,6 +181,10 @@ export interface MappedItemBundle {
   investments: B3Position[];
   /** The list has everything the institution holds, so what is missing was sold. */
   investmentsComplete?: boolean;
+  /** Reported and left out: sold, or without a rate to turn it into reais. */
+  leftOutInvestmentIds?: ReadonlySet<string>;
+  /** Positions of the spreadsheet that this connection reports too. */
+  repeatedPositionIds?: ReadonlySet<string>;
   debts: DebtContract[];
   detectedDividends: B3DividendEvent[];
   syncedAt: string;
@@ -340,25 +352,50 @@ function mapCardNetwork(brand?: string | null): FinancialAccount['network'] {
   return undefined;
 }
 
+/** Reais for one unit of a currency. Null when there is no official rate. */
+type RateOf = (currency?: string | null) => OfficialRate | null;
+const isReais = (currency?: string | null) => !currency || currency === 'BRL';
+const REAIS: OfficialRate = { date: '', rate: 1 };
+const onlyReais: RateOf = (currency) => (isReais(currency) ? REAIS : null);
+
+function describeForeign(amount: number, currency: string | null | undefined, rate: OfficialRate | null): { foreign?: ForeignValue } {
+  return isReais(currency) || !rate
+    ? {}
+    : { foreign: { currencyCode: currency!, amount, rate: rate.rate, rateDate: rate.date } };
+}
+
 /** Reserves one by one, or undefined when the institution does not name any of them. */
-function mapReserves(acc: PluggyAccount): AccountReserve[] | undefined {
+function mapReserves(acc: PluggyAccount, rateOf: RateOf): AccountReserve[] | undefined {
   const reported = acc.bankData?.reservedBalances ?? [];
   if (!reported.some((rb) => rb.name?.trim())) return undefined;
   const byId = new Map<string, AccountReserve>();
   for (const rb of reported) {
     const name = rb.name?.trim() || UNNAMED_RESERVE;
     const id = rb.identification || name;
-    const amount = (rb.availableAmounts ?? []).reduce((sum, amt) => sum + (amt.amount ?? 0), 0);
+    const amount = sumReserve(rb.availableAmounts, acc, rateOf);
     byId.set(id, { id, name, amount: round2((byId.get(id)?.amount ?? 0) + amount) });
   }
   return [...byId.values()];
 }
 
+function sumReserve(
+  amounts: { amount: number; currencyCode?: string }[] | null | undefined,
+  acc: PluggyAccount,
+  rateOf: RateOf
+): number {
+  return (amounts ?? []).reduce(
+    (sum, amt) => sum + (amt.amount ?? 0) * (rateOf(amt.currencyCode ?? acc.currencyCode)?.rate ?? 0),
+    0
+  );
+}
+
+/** Without a rate for its currency the balance is zero: it is not worth the same number in reais. */
 export function mapPluggyAccount(
   acc: PluggyAccount,
   item: PluggyItem,
   syncedAt: string,
-  existing?: FinancialAccount
+  existing?: FinancialAccount,
+  rateOf: RateOf = onlyReais
 ): FinancialAccount {
   const isCard = acc.type === 'CREDIT' || acc.subtype === 'CREDIT_CARD';
   const type: FinancialAccount['type'] = isCard
@@ -367,10 +404,14 @@ export function mapPluggyAccount(
       ? 'SAVINGS'
       : 'CHECKING';
 
-  const reserves = mapReserves(acc);
-  const reservesBalance = (acc.bankData?.reservedBalances ?? [])
-    .flatMap((rb) => rb.availableAmounts ?? [])
-    .reduce((sum, amt) => sum + (amt.amount ?? 0), 0);
+  const rate = rateOf(acc.currencyCode);
+  const reserves = mapReserves(acc, rateOf);
+  const reservesBalance = sumReserve(
+    (acc.bankData?.reservedBalances ?? []).flatMap((rb) => rb.availableAmounts ?? []),
+    acc,
+    rateOf
+  );
+  const creditLimit = acc.creditData?.creditLimit;
   const reservesCount = acc.bankData?.reservedBalances?.length ?? 0;
 
   const closeDate = acc.creditData?.balanceCloseDate
@@ -398,13 +439,13 @@ export function mapPluggyAccount(
     name: displayName,
     type,
     maskedNumber: maskAccountNumber(acc.number),
-    availableBalance: isCard ? 0 : round2(acc.balance ?? 0),
+    availableBalance: isCard ? 0 : round2((acc.balance ?? 0) * (rate?.rate ?? 0)),
     reservesBalance: round2(reservesBalance),
     reservesCount,
     ...(reserves ? { reserves } : {}),
     ...(ownerName ? { ownerName } : {}),
     creditLimit: isCard
-      ? acc.creditData?.creditLimit ?? existing?.creditLimit
+      ? (rate && typeof creditLimit === 'number' ? creditLimit * rate.rate : existing?.creditLimit)
       : undefined,
     closingDay: isCard
       ? (!keepsDays && closeDate && !Number.isNaN(closeDate.getTime())
@@ -423,6 +464,7 @@ export function mapPluggyAccount(
       : undefined,
     accentColor: normalizeColor(item.connector?.primaryColor),
     lastSyncedAt: syncedAt,
+    ...describeForeign(acc.balance ?? 0, acc.currencyCode, rate),
   };
 }
 
@@ -482,6 +524,8 @@ function refreshTransaction(
   ) {
     next.invoiceMonth = incoming.invoiceMonth;
   }
+  if (incoming.foreign) next.foreign = incoming.foreign;
+  else delete next.foreign;
   if (incoming.installment) next.installment = incoming.installment;
   if (incoming.bankCategory) next.bankCategory = incoming.bankCategory;
   if (incoming.bankPayee) next.bankPayee = incoming.bankPayee;
@@ -498,13 +542,21 @@ export function withCoherentType<T extends Transaction>(tx: T): T {
   };
 }
 
+const rawAmountOf = (tx: PluggyTransaction) => tx.amountInAccountCurrency ?? tx.amount;
+
+/** `amount` is in the currency of the transaction, which may not be the one of the account. */
+const rawCurrencyOf = (tx: PluggyTransaction, accountCurrency?: string) =>
+  (tx.amountInAccountCurrency ?? null) === null ? (tx.currencyCode ?? accountCurrency) : accountCurrency;
+
+/** `rate` is the official one of its day, for an amount that is not in reais. */
 export function mapPluggyTransaction(
   tx: PluggyTransaction,
-  account: FinancialAccount
+  account: FinancialAccount,
+  rate?: { currencyCode: string } & OfficialRate
 ): Transaction {
   const date = toIsoDate(tx.date);
-  const rawAmount = tx.amountInAccountCurrency ?? tx.amount;
-  const amount = round2(Math.abs(rawAmount));
+  const rawAmount = rawAmountOf(tx);
+  const amount = round2(Math.abs(rawAmount) * (rate?.rate ?? 1));
 
   // Pluggy uses DEBIT for money out / card charges and CREDIT for money in / refunds
   let type: Transaction['type'] = tx.type === 'CREDIT' ? 'INCOME' : 'EXPENSE';
@@ -545,6 +597,7 @@ export function mapPluggyTransaction(
     isHiddenFromReports: false,
     cashFlowCategory: type === 'EXPENSE' ? 'CONSUMPTION' : undefined,
     pluggyOriginal: { description, amount, type, date, invoiceMonth },
+    ...describeForeign(Math.abs(rawAmount), rate?.currencyCode, rate ?? null),
   };
 }
 
@@ -554,18 +607,13 @@ function mapInvestmentAssetClass(inv: PluggyInvestment, ticker: string): B3Asset
   const nameUpper = String(inv.name ?? '').toUpperCase();
   const tickerUpper = ticker.toUpperCase();
 
-  if (B3_STOCK_UNITS.has(tickerUpper)) {
+  if (isStockUnit(ticker, nameUpper)) {
     return 'ACAO';
   }
-  if (subtype === 'REAL_ESTATE_FUND' || nameUpper.includes('FII')) {
-    return 'FII';
-  }
-  if (type === 'ETF' || subtype === 'ETF' || subtype === 'ETF_FUND' || nameUpper.includes('ETF')) {
-    return 'ETF';
-  }
-  if (subtype === 'BDR') {
-    return 'BDR';
-  }
+  // What the institution says comes first; the name only fills what it does not say
+  if (subtype === 'REAL_ESTATE_FUND') return 'FII';
+  if (type === 'ETF' || subtype === 'ETF' || subtype === 'ETF_FUND') return 'ETF';
+  if (subtype === 'BDR') return 'BDR';
   if (
     type === 'FIXED_INCOME' ||
     [
@@ -583,12 +631,9 @@ function mapInvestmentAssetClass(inv: PluggyInvestment, ticker: string): B3Asset
   ) {
     return 'RENDA_FIXA';
   }
-  if (type === 'EQUITY' || subtype === 'STOCK') {
-    if (ticker.endsWith('11') && !nameUpper.includes('ETF')) {
-      return 'FII';
-    }
-    return 'ACAO';
-  }
+  if (/\bFIIS?\b/.test(nameUpper)) return 'FII';
+  if (/\bETFS?\b/.test(nameUpper)) return 'ETF';
+  if (type === 'EQUITY' || subtype === 'STOCK') return ticker.endsWith('11') ? 'FII' : 'ACAO';
 
   return 'RENDA_FIXA';
 }
@@ -615,56 +660,59 @@ function buildRateLabel(inv: PluggyInvestment): string | undefined {
 export function mapPluggyInvestment(
   inv: PluggyInvestment,
   brokerName: string,
-  existingPositions: B3Position[]
+  existingPositions: B3Position[],
+  rateOf: RateOf = onlyReais
 ): B3Position | null {
-  const isSold = inv.status === 'TOTAL_WITHDRAWAL' || inv.quantity === 0;
-  if (isSold && (inv.balance ?? 0) <= 0) {
+  const balance = inv.balance ?? 0;
+  if (inv.status === 'TOTAL_WITHDRAWAL' ? balance <= 0 : inv.quantity === 0 && balance === 0) {
     return null;
   }
+  const rate = rateOf(inv.currencyCode);
+  if (!rate) return null;
+  const isForeign = !isReais(inv.currencyCode);
+  const inReais = (value: number) => round2(value * rate.rate);
 
   const rawCode = inv.code || inv.name || inv.id;
   const ticker = extractTicker(rawCode) || rawCode.slice(0, 40);
   const assetClass = mapInvestmentAssetClass(inv, ticker);
 
-  const existing = existingPositions.find(
-    (p) =>
-      p.pluggyInvestmentId === inv.id ||
-      p.ticker.toUpperCase() === ticker.toUpperCase()
-  );
+  const institution =
+    [inv.institution?.name, brokerName].find((name) => !isPlaceholderInstitution(name)) ?? brokerName;
+  // A sold position is something owed: it takes from the portfolio
+  const sign = (inv.quantity ?? 0) < 0 || (inv.balance ?? inv.amount ?? 0) < 0 ? -1 : 1;
+  const reported = Math.abs(inv.quantity ?? 0);
+  const maturityDate = inv.dueDate ? toIsoDate(inv.dueDate) : undefined;
+  const existing =
+    existingPositions.find((p) => p.pluggyInvestmentId === inv.id) ??
+    findSameHolding(existingPositions, { ticker, assetClass, brokerName: institution, quantity: sign * reported, maturityDate });
 
-  const quantity =
-    inv.quantity !== null && inv.quantity !== undefined && inv.quantity > 0
-      ? inv.quantity
-      : assetClass === 'RENDA_FIXA'
-        ? 1
-        : existing?.quantity ?? 1;
+  const units = reported > 0 ? reported : assetClass === 'RENDA_FIXA' ? 1 : Math.abs(existing?.quantity ?? 1);
+  const quantity = sign * units;
 
-  const netValue = round2(inv.balance ?? inv.amount ?? 0);
-  const grossValue = round2(inv.amount ?? inv.balance ?? 0);
+  const netValue = sign * Math.abs(inReais(inv.balance ?? inv.amount ?? 0));
+  const grossValue = sign * Math.abs(inReais(inv.amount ?? inv.balance ?? 0));
   const currentPrice =
-    inv.value !== null && inv.value !== undefined && inv.value > 0
-      ? round2(inv.value)
-      : quantity > 0
-        ? round2(netValue / quantity)
+    inv.value !== null && inv.value !== undefined && inv.value !== 0
+      ? Math.abs(inReais(inv.value))
+      : units > 0
+        ? round2(Math.abs(netValue) / units)
         : 0;
 
   // Preserve existing averagePrice (e.g. from B3 XLSX or manual edit) when already set
-  let averagePrice = existing?.averagePrice ?? 0;
-  if (averagePrice <= 0) {
-    if (inv.amountOriginal !== null && inv.amountOriginal !== undefined && inv.amountOriginal > 0 && quantity > 0) {
-      averagePrice = round2(inv.amountOriginal / quantity);
-    } else {
-      averagePrice = 0; // unknown: a quote is not what was paid
-    }
+  let averagePrice = !isForeign || existing?.foreign ? (existing?.averagePrice ?? 0) : 0;
+  // Unknown stays zero: a quote is not what was paid, nor is today's rate the one of the purchase
+  if (averagePrice <= 0 && !isForeign && inv.amountOriginal && units > 0) {
+    averagePrice = round2(Math.abs(inv.amountOriginal) / units);
   }
 
   const accumulatedFixedYield =
     assetClass === 'RENDA_FIXA'
       ? round2(
-          inv.amountProfit ??
-            (inv.amountOriginal !== null && inv.amountOriginal !== undefined
-              ? netValue - inv.amountOriginal
-              : existing?.accumulatedFixedYield ?? 0)
+          inv.amountProfit !== null && inv.amountProfit !== undefined
+            ? inv.amountProfit * rate.rate
+            : inv.amountOriginal !== null && inv.amountOriginal !== undefined
+              ? netValue - inv.amountOriginal * rate.rate
+              : (existing?.accumulatedFixedYield ?? 0)
         )
       : undefined;
 
@@ -685,9 +733,12 @@ export function mapPluggyInvestment(
     grossValue,
     netValue,
     accumulatedFixedYield,
-    maturityDate: inv.dueDate ? toIsoDate(inv.dueDate) : existing?.maturityDate,
+    maturityDate: maturityDate ?? existing?.maturityDate,
     rateLabel: buildRateLabel(inv) ?? existing?.rateLabel,
+    ...(assetClass === 'RENDA_FIXA' && inv.isin ? { isin: inv.isin } : {}),
+    ...(assetClass === 'RENDA_FIXA' && inv.issuer ? { issuer: inv.issuer } : {}),
     valuationDate: toIsoDate(inv.date),
+    ...describeForeign(inv.balance ?? inv.amount ?? 0, inv.currencyCode, rate),
   };
 }
 
@@ -819,6 +870,34 @@ export function detectDividendsFromTransactions(
   return detected;
 }
 
+/**
+ * XP answers for Rico too, so one portfolio may be connected under both names. Only the very same
+ * list says so: one asset in common may be at two brokers. Returns the broker name by item.
+ */
+function findTwinConnections(positions: B3Position[], bundle: MappedItemBundle): Map<string, string> {
+  const twins = new Map<string, string>();
+  const items = new Set(positions.flatMap((p) => (p.itemId && p.itemId !== bundle.connection.id ? [p.itemId] : [])));
+  for (const itemId of items) {
+    const left = positions.filter((p) => p.itemId === itemId);
+    const name = left[0].brokerName;
+    const isTwin =
+      left.length === bundle.investments.length &&
+      bundle.investments.every((inv) => {
+        const at = left.findIndex(
+          (p) =>
+            isSameTicker(p.ticker, inv.ticker) &&
+            isSameQuantity(p.quantity, inv.quantity) &&
+            p.maturityDate === inv.maturityDate &&
+            isSameGroup(p.brokerName, inv.brokerName) &&
+            !isSameBroker(p.brokerName, inv.brokerName)
+        );
+        return at >= 0 && left.splice(at, 1).length > 0;
+      });
+    if (isTwin) twins.set(itemId, name);
+  }
+  return twins;
+}
+
 export function mergeMappedItemIntoState(
   currentState: FinanceState,
   bundle: MappedItemBundle
@@ -872,31 +951,27 @@ export function mergeMappedItemIntoState(
   );
 
   // 4. Upsert investments (preserving existing averagePrice already handled in mapPluggyInvestment)
-  const posByKey = new Map<string, B3Position>();
   // The institution sent its whole list: what it no longer holds was sold or redeemed.
   const cameFromItem = bundle.investmentsComplete
     ? getItemOwnership(currentState, bundle.connection.id)
     : () => false;
   const stillHeld = new Set(bundle.investments.map((inv) => inv.pluggyInvestmentId));
-  for (const pos of currentState.b3Positions) {
-    if (
-      !stillHeld.has(pos.pluggyInvestmentId) &&
-      cameFromItem(pos, pos.pluggyInvestmentId, pos.brokerName)
-    ) {
-      continue;
-    }
-    posByKey.set(pos.pluggyInvestmentId || pos.ticker.toUpperCase(), pos);
-  }
-  for (const inv of bundle.investments) {
-    // Also remove any previous entry with same ticker to avoid duplicates
-    for (const [k, existingPos] of posByKey.entries()) {
-      if (existingPos.ticker.toUpperCase() === inv.ticker.toUpperCase()) {
-        posByKey.delete(k);
-      }
-    }
-    posByKey.set(inv.pluggyInvestmentId || inv.ticker.toUpperCase(), inv);
-  }
-  const nextPositions = Array.from(posByKey.values());
+  const replaced = new Set(bundle.investments.map((inv) => inv.id));
+  const twins = findTwinConnections(currentState.b3Positions, bundle);
+  const nextPositions = [
+    ...currentState.b3Positions.filter((pos) => {
+      if (replaced.has(pos.id) || bundle.repeatedPositionIds?.has(pos.id)) return false;
+      if (isFromSheet(pos) || !pos.pluggyInvestmentId) return true;
+      if (stillHeld.has(pos.pluggyInvestmentId) || bundle.leftOutInvestmentIds?.has(pos.pluggyInvestmentId)) return false;
+      if (cameFromItem(pos, pos.pluggyInvestmentId, pos.brokerName)) return false;
+      if (pos.itemId && twins.has(pos.itemId)) return false;
+      // The same broker through another connection
+      return !bundle.investments.some(
+        (inv) => isSameTicker(inv.ticker, pos.ticker) && isSameBroker(inv.brokerName, pos.brokerName)
+      );
+    }),
+    ...bundle.investments,
+  ];
 
   // 5. Upsert loans / debts
   const debtByKey = new Map<string, DebtContract>();
@@ -963,7 +1038,10 @@ export function mergeMappedItemIntoState(
     updatedPositionsCount: bundle.investments.length,
     dividendsAdded: addedDividends.length,
     syncedAt: bundle.syncedAt,
-    warnings,
+    warnings: [
+      ...warnings,
+      ...[...twins.values()].map((name) => `${name} e ${bundle.connection.institutionName} mostram exatamente os mesmos investimentos. Eles foram contados uma vez.`),
+    ],
   };
 }
 
@@ -1058,6 +1136,19 @@ function applyRulesAutomatically(
   return { transactions: next, updatedCount };
 }
 
+const BOND_RE = /\b(cdb|rdb|lci|lca|lcd|renda fixa|debentures?|tesouro direto)\b/;
+const BOND_MOVE_RE = /\b(aplicacao|investimento|compra|resgate|vencimento|liquidacao)\b/;
+const BOND_CATEGORY = '0302';
+
+/**
+ * Money put in, or back from, a CDB or another bond, at any bank. It has a term and rules to
+ * leave, so it is an investment, unlike a cofrinho. The yield alone is not a movement of it.
+ */
+function isBondMove(tx: Transaction, normDesc: string): boolean {
+  if (/\b(rendimentos?|juros|cupom)\b/.test(normDesc)) return false;
+  return Boolean(tx.bankCategory?.startsWith(BOND_CATEGORY)) || (BOND_RE.test(normDesc) && BOND_MOVE_RE.test(normDesc));
+}
+
 /** Fixed rules for one transaction. Returns null when none applies. */
 function applyFixedRule(
   tx: Transaction,
@@ -1065,7 +1156,7 @@ function applyFixedRule(
   investTagId: string | null
 ): Transaction | null {
   const normDesc = normText(tx.description);
-  const isRico = acc?.institutionName === 'Rico';
+  const isRico = isXpStatement(acc?.institutionName);
   const isCard = acc?.type === 'CREDIT_CARD';
   const internal: Transaction = { ...tx, isInternalTransfer: true, cashFlowCategory: 'INTERNAL' };
 
@@ -1096,16 +1187,17 @@ function applyFixedRule(
   }
   if (!isCard && SWEEP_RE.test(normDesc)) return { ...internal, bucketId: null };
 
-  if (!isRico) return null;
+  const isBond = !isCard && isBondMove(tx, normDesc);
+  if (!isRico && !isBond) return null;
 
-  // F. Rico/XP Tesouro IRRF / IOF taxes
-  if (/^(irrf|iof)\s*\|/.test(normDesc)) {
+  // F. Taxes on a redemption: IRRF and IOF
+  if (isRico ? /^(irrf|iof)\s*\|/.test(normDesc) : tx.type === 'EXPENSE' && /\b(irrf|iof|ir|imposto)\b/.test(normDesc)) {
     return { ...tx, isHiddenFromReports: true, cashFlowCategory: 'RESGATE' };
   }
 
-  // G. Tesouro Selic redemptions / H. brokerage operations
-  const isRedemption = /^resgate\s*\|/.test(normDesc);
-  if (isRedemption || /operacoes\s+em\s+bolsa|compra\s+tesouro\s+direto/.test(normDesc)) {
+  // G. Redemptions / H. brokerage operations and bonds
+  const isRedemption = isRico && /^resgate\s*\|/.test(normDesc);
+  if (isBond || isRedemption || /operacoes\s+em\s+bolsa|compra\s+tesouro\s+direto/.test(normDesc)) {
     return {
       ...tx,
       isInternalTransfer: false,
@@ -1221,7 +1313,7 @@ export function reclassifyNoiseAndMemory(
     const connection = nextConnections.find((c) => c.id === pos.itemId);
     return {
       ...pos,
-      assetClass: B3_STOCK_UNITS.has(pos.ticker.toUpperCase()) ? ('ACAO' as const) : pos.assetClass,
+      assetClass: isStockUnit(pos.ticker, pos.name) ? ('ACAO' as const) : pos.assetClass,
       brokerName: isPlaceholderInstitution(pos.brokerName)
         ? (connection?.institutionName ?? resolveCleanInstitutionName(pos.brokerName))
         : resolveCleanInstitutionName(pos.brokerName),
@@ -1339,7 +1431,7 @@ export function reclassifyNoiseAndMemory(
     if (!unpaired.has(tx.id)) return tx;
     const institution = accountById.get(tx.accountId)?.institutionName;
     let next = withReview(tx, 'OWNER_TRANSFER_UNPAIRED');
-    if (tx.type === 'EXPENSE' || institution === 'Rico') {
+    if (tx.type === 'EXPENSE' || isXpStatement(institution)) {
       settled.add(tx.id);
       next = {
         ...next,
@@ -1521,7 +1613,14 @@ export async function triggerAndWaitItemSync(
   return item;
 }
 
+/** A test database may have the same connection as the main one: disconnecting there must not end it for both. */
+let keepsRemoteItems = false;
+export const keepRemoteItems = (keep: boolean): void => {
+  keepsRemoteItems = keep;
+};
+
 export async function deleteRemotePluggyItem(itemId: string): Promise<void> {
+  if (keepsRemoteItems) return;
   if (!testClient && !getPluggyStatus().pluggyConfigured) return;
   try {
     const client = getPluggyClient();
@@ -1542,6 +1641,8 @@ export interface PluggyItemSnapshot {
   transactionsByAccount: Map<string, PluggyTransaction[]>;
   /** Cards only, and only when the bank reports closed bills. */
   billsByAccount: Map<string, CreditCardBills[]>;
+  /** Official rates of the currencies in this answer that are not reais. */
+  rates?: OfficialRates;
   warnings: string[];
 }
 
@@ -1555,6 +1656,41 @@ async function fetchAllInvestments(client: PluggyClient, itemId: string) {
     totalPages = answer.totalPages;
   }
   return { results };
+}
+
+const DAY = 86_400_000;
+/** Enough for the longest stretch of holidays without a rate. */
+const RATE_MARGIN_DAYS = 10;
+
+/** Official rates for whatever the answer has in another currency, back to its oldest transaction. */
+async function fetchRatesFor(snapshot: PluggyItemSnapshot): Promise<OfficialRates> {
+  const foreignTxs = (snapshot.accounts ?? [])
+    .flatMap((acc) => (snapshot.transactionsByAccount.get(acc.id) ?? []).map((tx) => ({ tx, currency: rawCurrencyOf(tx, acc.currencyCode) })))
+    .filter(({ currency }) => !isReais(currency));
+  const currencies = [
+    ...(snapshot.accounts ?? []).flatMap((acc) => [
+      acc.currencyCode,
+      ...(acc.bankData?.reservedBalances ?? []).flatMap((rb) => (rb.availableAmounts ?? []).map((amt) => amt.currencyCode)),
+    ]),
+    ...(snapshot.investments ?? []).map((inv) => inv.currencyCode),
+    ...foreignTxs.map(({ currency }) => currency),
+  ].filter((currency): currency is NonNullable<typeof currency> => !isReais(currency));
+  if (currencies.length === 0) return new Map();
+  const oldest = foreignTxs.reduce((day, { tx }) => (toIsoDate(tx.date) < day ? toIsoDate(tx.date) : day), todayIso());
+  return fetchOfficialRates(currencies, new Date(Date.parse(oldest) - RATE_MARGIN_DAYS * DAY).toISOString().slice(0, 10));
+}
+
+/** The latest rate received or, without one, the last that the state was valued with. */
+function getLatestRate(state: FinanceState, rates: OfficialRates | undefined, currency: string): OfficialRate | null {
+  const received = rates?.get(currency)?.at(-1);
+  if (received) return received;
+  return [...state.accounts, ...state.b3Positions].reduce<OfficialRate | null>(
+    (last, { foreign }) =>
+      foreign?.currencyCode === currency && (!last || foreign.rateDate > last.date)
+        ? { date: foreign.rateDate, rate: foreign.rate }
+        : last,
+    null
+  );
 }
 
 /**
@@ -1606,6 +1742,7 @@ export async function fetchItemSnapshot(
 
   if (options?.investmentsOnly) {
     snapshot.investments = await attempt('os investimentos', () => fetchAllInvestments(client, itemId));
+    snapshot.rates = await fetchRatesFor(snapshot);
     return snapshot;
   }
 
@@ -1638,6 +1775,7 @@ export async function fetchItemSnapshot(
       }
     })
   );
+  snapshot.rates = await fetchRatesFor(snapshot);
 
   return snapshot;
 }
@@ -1646,7 +1784,7 @@ export async function fetchItemSnapshot(
 function mapBankBills(bills: CreditCardBills[]): BankCardBill[] {
   return bills.flatMap((bill) => {
     const dueDate = bill.dueDate ? toUtcDay(bill.dueDate) : undefined;
-    if (!dueDate || !Number.isFinite(bill.totalAmount)) return [];
+    if (!dueDate || !Number.isFinite(bill.totalAmount) || !isReais(bill.totalAmountCurrencyCode)) return [];
     const closingDate = bill.billClosingDate ? toUtcDay(bill.billClosingDate) : undefined;
     return [
       { month: dueDate.slice(0, 7), dueDate, ...(closingDate ? { closingDate } : {}), totalAmount: round2(bill.totalAmount) },
@@ -1663,6 +1801,14 @@ export function applyItemSnapshot(
   const connection = mapPluggyItemToConnection(item, syncedAt);
   const previousAccounts = currentState.accounts.filter((a) => a.itemId === itemId);
 
+  // Older versions named XP as Rico, and it may be Rico answering as XP. The name the user knows
+  // stays, unless another connection has it.
+  const isNamedRico = (c: { institutionName: string }) => c.institutionName === 'Rico';
+  const keepsRico =
+    (previousAccounts.some(isNamedRico) || currentState.connections.some((c) => c.id === itemId && isNamedRico(c))) &&
+    !currentState.connections.some((c) => c.id !== itemId && isNamedRico(c));
+  const keepName = (name: string) => (keepsRico && resolveCleanInstitutionName(name) === 'XP' ? 'Rico' : name);
+
   // A failed request, or an empty answer for an item that had accounts, is not proof that
   // the accounts are gone: keep what we have, with its original sync date.
   const received = snapshot.accounts ?? [];
@@ -1677,6 +1823,13 @@ export function applyItemSnapshot(
     }
   }
 
+  const known = new Map<string, OfficialRate | null>();
+  const rateOf: RateOf = (currency) => {
+    if (isReais(currency)) return REAIS;
+    if (!known.has(currency!)) known.set(currency!, getLatestRate(currentState, snapshot.rates, currency!));
+    return known.get(currency!)!;
+  };
+
   const receivedAccounts = received.map((acc) =>
         mapPluggyAccount(
           acc,
@@ -1684,9 +1837,11 @@ export function applyItemSnapshot(
           syncedAt,
           currentState.accounts.find(
             (a) => a.pluggyAccountId === acc.id || a.id === `acc-plg-${acc.id}`
-          )
+          ),
+          rateOf
         )
-      );
+      )
+    .map((acc) => ({ ...acc, institutionName: keepName(acc.institutionName), name: keepsRico && acc.name === 'XP' ? 'Rico' : acc.name }));
   for (const account of receivedAccounts) {
     const bills = mapBankBills(snapshot.billsByAccount.get(account.pluggyAccountId ?? '') ?? []);
     if (bills.length === 0) continue;
@@ -1710,17 +1865,76 @@ export function applyItemSnapshot(
       : (currentState.connections.find((c) => c.id === itemId)?.institutionName ??
         named.institutionName);
   connection.category = named.category;
+  connection.institutionName = keepName(connection.institutionName);
 
-  const transactions = accounts.flatMap((acc) =>
-    (snapshot.transactionsByAccount.get(acc.pluggyAccountId ?? '') ?? []).map((tx) =>
-      mapPluggyTransaction(tx, acc)
-    )
+  const currencyByAccount = new Map(received.map((acc) => [acc.id, acc.currencyCode]));
+  const transactions = accounts.flatMap((acc) => {
+    const reported = snapshot.transactionsByAccount.get(acc.pluggyAccountId ?? '') ?? [];
+    const accountCurrency = currencyByAccount.get(acc.pluggyAccountId ?? '');
+    const mapped = reported.flatMap((tx) => {
+      const currencyCode = rawCurrencyOf(tx, accountCurrency);
+      if (!currencyCode || isReais(currencyCode)) return [mapPluggyTransaction(tx, acc)];
+      const day = toIsoDate(tx.date);
+      const rate = snapshot.rates?.get(currencyCode)?.filter((r) => r.date <= day).at(-1);
+      return rate ? [mapPluggyTransaction(tx, acc, { currencyCode, ...rate })] : [];
+    });
+    const left = reported.length - mapped.length;
+    if (left > 0) {
+      snapshot.warnings.push(
+        `${acc.name}: ${left === 1 ? '1 lançamento em outra moeda não foi atualizado' : `${left} lançamentos em outra moeda não foram atualizados`}, por falta da cotação oficial do dia.`
+      );
+    }
+    return mapped;
+  });
+
+  // Each known position is taken once, so two parts of the same share do not become one
+  const reportedIds = new Set((snapshot.investments ?? []).map((inv) => inv.id));
+  let free = currentState.b3Positions;
+  const investments: B3Position[] = [];
+  const leftOutInvestmentIds = new Set<string>();
+  const isKnown = new Set(free.map((p) => p.pluggyInvestmentId));
+  for (const reported of snapshot.investments ?? []) {
+    const inv = reported.institution?.name
+      ? { ...reported, institution: { ...reported.institution, name: keepName(reported.institution.name) } }
+      : reported;
+    const candidates = free.filter((p) => p.pluggyInvestmentId === inv.id || !reportedIds.has(p.pluggyInvestmentId ?? ''));
+    const position = mapPluggyInvestment(inv, connection.institutionName, candidates, rateOf);
+    if (!position) {
+      leftOutInvestmentIds.add(inv.id);
+      continue;
+    }
+    if (position.assetClass !== 'RENDA_FIXA' && !free.some((p) => p.pluggyInvestmentId === inv.id || p.id === position.id)) {
+      const elsewhere = free.find((p) => isFromSheet(p) && isSameTicker(p.ticker, position.ticker));
+      if (elsewhere) {
+        snapshot.warnings.push(
+          `${position.ticker}: somado em ${position.brokerName} e, pela planilha da B3, em ${elsewhere.brokerName}. Se for a mesma posição, importe a planilha de novo.`
+        );
+      }
+    }
+    free = free.filter((p) => p.id !== position.id);
+    investments.push({ ...position, itemId });
+  }
+  const bonds = matchBonds(
+    free.filter((p) => isFromSheet(p) && p.assetClass === 'RENDA_FIXA'),
+    investments.filter((p) => p.assetClass === 'RENDA_FIXA')
   );
+  for (const { bond, like } of bonds.doubtful) {
+    const fresh = like.find((p) => !isKnown.has(p.pluggyInvestmentId));
+    if (fresh) snapshot.warnings.push(describeDoubtfulBond(bond, fresh));
+  }
 
-  const investments = (snapshot.investments ?? [])
-    .map((inv) => mapPluggyInvestment(inv, connection.institutionName, currentState.b3Positions))
-    .filter((p): p is B3Position => p !== null)
-    .map((p) => ({ ...p, itemId }));
+  for (const [currency, rate] of known) {
+    if (rate && snapshot.rates?.has(currency)) continue;
+    const names = [
+      ...received.filter((acc) => acc.currencyCode === currency).map((acc) => acc.marketingName || acc.name),
+      ...(snapshot.investments ?? []).filter((inv) => inv.currencyCode === currency).map((inv) => inv.code || inv.name),
+    ].join(', ') || 'Valor reservado';
+    snapshot.warnings.push(
+      rate
+        ? `Sem cotação nova de ${currency} no Banco Central. ${names}: em reais pela cotação de ${rate.date.split('-').reverse().join('/')}.`
+        : `Sem cotação oficial de ${currency}. ${names}: fora da soma até haver uma.`
+    );
+  }
 
   // Sold assets come marked as withdrawn. An empty list is more likely a failed read.
   const investmentsComplete = (snapshot.investments ?? []).length > 0;
@@ -1751,6 +1965,8 @@ export function applyItemSnapshot(
     transactions,
     investments,
     investmentsComplete,
+    leftOutInvestmentIds,
+    repeatedPositionIds: new Set([...bonds.matched].map((p) => p.id)),
     debts,
     detectedDividends: detectDividendsFromTransactions(transactions, currentState.b3Dividends),
     syncedAt,

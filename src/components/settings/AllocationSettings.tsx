@@ -1,15 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { DEFAULT_BUDGET_BUCKETS } from '../../data/defaults';
+import { trySlices } from '../../domain/ahead';
 import { round2 } from '../../domain/calculations';
 import { formatShare } from '../../domain/stories/budget';
 import type { BudgetAllocationMode, BudgetBucket } from '../../domain/types';
 import { useFinance } from '../../store/FinanceContext';
 import { cn, formatBRL } from '../../utils/format';
-import { useExplain } from '../budget/useExplain';
 import { Button } from '../ui/DataTableControls';
-import { TipContent } from '../ui/HoverTip';
 import { Modal } from '../ui/MotionPrimitives';
 import { Choice } from './Choice';
+import { TrialLine } from '../goals/TrialLine';
+import { IncomeFlow } from './IncomeFlow';
 import { FormRow, FormSection } from './FormSection';
 
 const KINDS = [
@@ -88,6 +89,9 @@ export function AllocationSettings() {
     });
   };
 
+  const spending = round2(groups.filter((g) => g.kind === 'EXPENSE').flatMap((g) => g.buckets).reduce((sum, b) => sum + amountOf(b), 0));
+  const trial = useMemo(() => trySlices(state, spending), [state, spending]);
+
   const losing = useMemo(() => {
     const kept = new Set(DEFAULT_BUDGET_BUCKETS.map((b) => b.id));
     return state.transactions.filter((tx) => tx.bucketId && !kept.has(tx.bucketId)).length;
@@ -103,6 +107,11 @@ export function AllocationSettings() {
         onActive={setActive}
         masked={masked}
       />
+      {income > 0 && trial.after && (
+        <div className="mb-5 border-y border-[var(--border-subtle)] pb-4">
+          <TrialLine data-ref="CFG-23" trial={trial} note="se você gastar só o que as fatias dizem" />
+        </div>
+      )}
 
       <FormSection title="Renda" data-ref="CFG-05">
         <FormRow
@@ -145,7 +154,7 @@ export function AllocationSettings() {
               key={bucket.id}
               onPointerEnter={() => setActive(bucket.id)}
               onPointerLeave={() => setActive(null)}
-              className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-5 gap-y-3 py-3.5 md:grid-cols-[minmax(0,230px)_minmax(0,1fr)_104px_120px]"
+              className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-5 gap-y-3 py-2 md:grid-cols-[minmax(0,230px)_minmax(0,1fr)_104px_120px]"
             >
               <span className="flex min-w-0 items-center gap-2.5">
                 <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: bucket.color }} />
@@ -218,7 +227,7 @@ export function AllocationSettings() {
         </FormSection>
       ))}
 
-      <div data-ref="CFG-07" className="flex flex-wrap gap-2.5 border-t border-[var(--border-subtle)] pt-6">
+      <div data-ref="CFG-07" className="flex flex-wrap gap-2.5 border-t border-[var(--border-subtle)] pt-4">
         <Button variant="primary" onClick={saveBuckets} data-testid="save-buckets-btn">
           Salvar metas
         </Button>
@@ -310,7 +319,7 @@ interface BarGroup {
   amount: number;
 }
 
-/** The income as one bar. What has no bucket stays empty; past 100% the end of the income is marked. */
+/** The income by its slices. What has no bucket stays empty; past 100% the end of the income is marked. */
 function AllocationBar({
   groups,
   total,
@@ -326,50 +335,9 @@ function AllocationBar({
   onActive: (id: string | null) => void;
   masked: boolean;
 }) {
-  const explain = useExplain();
-  const scale = Math.max(total, 100);
-  const width = (percent: number) => `${(Math.max(0, percent) / scale) * 100}%`;
   return (
-    <div className="mb-9" data-testid="allocation-bar" data-ref="CFG-04">
-      <div className="relative">
-        <div className="flex h-12 overflow-hidden rounded-[4px] bg-[var(--bg-elevated)]">
-          {groups.flatMap((group) =>
-            group.buckets.map((bucket) => (
-              <button
-                key={bucket.id}
-                type="button"
-                aria-label={`${bucket.name}: ${formatShare(bucket.targetPercent)} da renda`}
-                className="h-full min-w-0 border-r-2 border-[var(--bg-canvas)] transition-[width,opacity] duration-300 focus-visible:[box-shadow:inset_0_0_0_3px_var(--text-primary)]"
-                style={{
-                  width: width(bucket.targetPercent),
-                  borderRightWidth: bucket.targetPercent > 0 ? 2 : 0,
-                  background: group.color,
-                  opacity: active !== null && active !== bucket.id ? 0.3 : 1,
-                }}
-                {...explain(
-                  bucket.id,
-                  () => (
-                    <TipContent
-                      masked={masked}
-                      amount={amountOf(bucket)}
-                      title={`por mês em ${bucket.name}`}
-                      facts={[`${formatShare(bucket.targetPercent)} da renda`]}
-                    />
-                  ),
-                  { onActive }
-                )}
-              />
-            ))
-          )}
-        </div>
-        {total > 100.05 && (
-          <span
-            aria-hidden="true"
-            className="absolute -inset-y-1.5 w-0.5 bg-[var(--text-primary)] transition-[left] duration-300"
-            style={{ left: width(100) }}
-          />
-        )}
-      </div>
+    <div className="mb-5" data-testid="allocation-bar" data-ref="CFG-04">
+      <IncomeFlow groups={groups} total={total} amountOf={amountOf} active={active} onActive={onActive} masked={masked} />
       <dl className="mt-4 flex flex-wrap gap-x-10 gap-y-3">
         {groups.map((group) => (
           <div key={group.kind} className="flex items-baseline gap-2.5">

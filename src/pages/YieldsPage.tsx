@@ -15,9 +15,14 @@ import {
   type SentenceFigure,
   type YieldsStory,
 } from '../components/wealth';
+import { BillsPaidByYield } from '../components/wealth/BillsPaidByYield';
+import { getCoverage } from '../domain/ahead';
 import { TipContent } from '../components/ui/HoverTip';
 import { InlineFigure, PageHeader } from '../components/ui/PageHeader';
+import { useShortList } from '../components/ui/ShortList';
 import { getCofrinhoSuccessions, getReportedReserves } from '../domain/cofrinhos';
+import { getCofrinhoGaps } from '../domain/cofrinhoPayments';
+import { TransactionFormModal } from '../components/transactions/TransactionFormModal';
 import { getYieldsAnalytics, type CofrinhoYieldSummary } from '../domain/calculations';
 import { todayIso } from '../domain/localDate';
 import { getMonthName, getMonthTitle } from '../domain/narrative';
@@ -42,6 +47,8 @@ export function YieldsPage() {
     updateCofrinho,
   } = useFinance();
   const { press, hide } = usePressTip();
+  const [paying, setPaying] = useState<string | null>(null);
+  const gaps = useMemo(() => getCofrinhoGaps(state), [state]);
   const [editing, setEditing] = useState<CofrinhoYieldSummary | null>(null);
   const today = todayIso();
   const currentYear = today.slice(0, 4);
@@ -66,10 +73,14 @@ export function YieldsPage() {
   const closed = (state.cofrinhos ?? []).filter((c) => c.closed);
 
   const { cofrinhos } = fixedIncome;
+  const bonds = useShortList(fixedIncome.ricoPositions, 10, 'títulos');
   const own = cofrinhos.filter((c) => !c.excludeFromTotals);
   const inMonth = dividendMonths[dividendMonths.length - 1];
   const received12m = dividendMonths.reduce((acc, d) => acc + d.received, 0);
-  const money = (value: number) => formatBRL(value, { masked });
+  const money = (value: number) => formatBRL(value, { decimals: 2, masked });
+
+  const earned = selectedMonth > today.slice(0, 7) ? 0 : monthYield.total + (inMonth?.received ?? 0) + fixedIncome.dailyYieldMonthTotal;
+  const coverage = useMemo(() => getCoverage(state, selectedMonth, earned, today), [state, selectedMonth, earned, today]);
 
   const story = useMemo<YieldsStory>(
     () => ({
@@ -82,8 +93,9 @@ export function YieldsPage() {
       dividends: inMonth?.received ?? 0,
       expected: inMonth?.expected ?? 0,
       credits: fixedIncome.dailyYieldMonthTotal,
+      billsPaid: coverage.count,
     }),
-    [selectedMonth, today, fixedIncome, monthYield, inMonth]
+    [selectedMonth, today, fixedIncome, monthYield, inMonth, coverage]
   );
   const headline = useMemo(() => getYieldsHeadline(story), [story]);
   const detail = useMemo(() => getYieldsDetail(story), [story]);
@@ -137,7 +149,7 @@ export function YieldsPage() {
   };
 
   return (
-    <div className="space-y-12">
+    <div className="space-y-7">
       <PageHeader
         title="Rendimentos"
         code="REN"
@@ -146,6 +158,8 @@ export function YieldsPage() {
           detail.length > 0 ? <Sentence masked={masked} parts={detail} figures={figures} /> : undefined
         }
       />
+
+      {coverage.bills.length > 0 && earned >= 1 && <BillsPaidByYield coverage={coverage} amount={earned} />}
 
       {cofrinhos.length > 0 && (
         <Section
@@ -173,6 +187,9 @@ export function YieldsPage() {
             monthName={getMonthName(selectedMonth)}
             reported={reported}
             continues={continues}
+            gaps={gaps}
+            onExplainGap={setPaying}
+            onIgnoreGap={(id, gap) => updateCofrinho(id, { ignoredGap: gap })}
             onEdit={snapshots.size > 0 ? setEditing : undefined}
             masked={masked}
           />
@@ -201,7 +218,7 @@ export function YieldsPage() {
               Sem cofrinho cadastrado, as barras mostram só os depósitos menos as retiradas do extrato.
             </p>
           )}
-          {fixedIncome.totalMonthlyNetYield > 0 && (
+          {fixedIncome.totalDailyNetYield > 0 && (
             <p data-ref="REN-03.b" className="mt-5 max-w-[80ch] text-sm text-[var(--text-secondary)]">
               Com o saldo atual, os seus rendem cerca de{' '}
               <InlineFigure
@@ -260,10 +277,10 @@ export function YieldsPage() {
           }
         >
           <ul className="divide-y divide-[var(--border-subtle)] text-sm" data-testid="rf-kpi-rico">
-            {fixedIncome.ricoPositions.map((p) => (
+            {bonds.shown.map((p) => (
               <li
                 key={p.id}
-                className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-6 gap-y-0.5 py-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_130px_130px]"
+                className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-6 gap-y-0.5 py-[7px] md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_130px_130px]"
               >
                 <span className="truncate font-semibold">{p.name}</span>
                 <span className="text-[var(--text-secondary)] max-md:order-3 md:truncate">
@@ -278,6 +295,7 @@ export function YieldsPage() {
               </li>
             ))}
           </ul>
+          {bonds.more}
         </Section>
       )}
 
@@ -387,6 +405,7 @@ export function YieldsPage() {
         snapshot={editing ? snapshots.get(editing.id) : undefined}
         onClose={() => setEditing(null)}
       />
+      <TransactionFormModal target={paying ? 'new' : null} fromCofrinhoId={paying ?? undefined} onClose={() => setPaying(null)} />
     </div>
   );
 }
@@ -411,6 +430,7 @@ function Payments({
 }) {
   const [open, setOpen] = useState(false);
   const past = received.filter((ev) => ev.paymentDate.slice(0, 7) <= month);
+  const next = useShortList(upcoming, SHORT_LIST, 'a receber');
   const shown = open ? past : past.slice(0, SHORT_LIST);
 
   const row = (ev: B3DividendEvent, isUpcoming: boolean) => (
@@ -424,7 +444,7 @@ function Payments({
         </span>
       </span>
       <span className={cn('tabular-nums', isUpcoming ? 'text-[var(--text-secondary)]' : 'font-medium')}>
-        {formatBRL(ev.netAmount, { masked })}
+        {formatBRL(ev.netAmount, { decimals: 2, masked })}
       </span>
     </li>
   );
@@ -443,9 +463,10 @@ function Payments({
           <div className="lg:order-last" data-testid="rv-kpi-areceber" data-ref="REN-06.a">
             <h3 className="flex justify-between border-b border-[var(--border-subtle)] pb-2 font-medium">
               <span>A receber</span>
-              <span className="tabular-nums">{formatBRL(upcomingTotal, { masked })}</span>
+              <span className="tabular-nums">{formatBRL(upcomingTotal, { decimals: 2, masked })}</span>
             </h3>
-            <ul className="divide-y divide-[var(--border-subtle)]">{upcoming.map((ev) => row(ev, true))}</ul>
+            <ul className="divide-y divide-[var(--border-subtle)]">{next.shown.map((ev) => row(ev, true))}</ul>
+            {next.more}
           </div>
         )}
         {past.length > 0 && (

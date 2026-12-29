@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { AUDIT_MONTHS, runRecentAudit, type AuditCheck } from '../../domain/auditEngine';
-import { getMonthlySummary } from '../../domain/calculations';
+import { getMonthlySummary, splitPutAside } from '../../domain/calculations';
 import type { FinanceState } from '../../domain/types';
 import { cn, formatBRL, formatMonthShort, MASKED_CURRENCY } from '../../utils/format';
 import { Button } from '../ui/DataTableControls';
@@ -31,7 +31,7 @@ export function AccountingAuditCard({ state, privacyMode }: AccountingAuditCardP
   const passed = audit.checks.filter((c) => c.status === 'PASS').length;
   const skipped = audit.checks.filter((c) => c.status === 'NOT_APPLICABLE').length;
   const applicable = audit.checks.length - skipped;
-  const money = (value: number) => formatBRL(value, { masked: privacyMode });
+  const money = (value: number) => formatBRL(value, { decimals: 2, masked: privacyMode });
   const maskText = (text: string) =>
     privacyMode ? text.replace(/[-−+]?\s?R\$\s?-?\d[\d.]*(,\d+)?/g, MASKED_CURRENCY) : text;
 
@@ -64,7 +64,7 @@ export function AccountingAuditCard({ state, privacyMode }: AccountingAuditCardP
       </FormRow>
 
       {open && (
-        <div className="overflow-x-auto py-4">
+        <div className="overflow-x-auto py-3">
           <table className="w-full min-w-[600px] border-collapse text-right text-sm tabular-nums">
             <thead>
               <tr className="text-[var(--text-secondary)]">
@@ -79,7 +79,7 @@ export function AccountingAuditCard({ state, privacyMode }: AccountingAuditCardP
               {rows.map((row) => (
                 <tr key={row.month}>
                   <td className="py-2.5 text-left text-[var(--text-secondary)]">{formatMonthShort(row.month)}</td>
-                  {[row.receitas, -row.despesas, -row.investimentos, -row.guardado].map((value, i) => (
+                  {[row.receitas, -row.despesas, -splitPutAside(row).invested, -splitPutAside(row).saved].map((value, i) => (
                     <td key={i} className="py-2.5 pl-4">
                       {money(value)}
                     </td>
@@ -94,7 +94,7 @@ export function AccountingAuditCard({ state, privacyMode }: AccountingAuditCardP
 
       {open &&
         audit.checks.map((check) => (
-          <div key={check.id} className="flex items-start justify-between gap-6 py-3.5">
+          <div key={check.id} className="flex items-start justify-between gap-6 py-2">
             <div className="min-w-0">
               <p className="text-base text-[var(--text-primary)]">{check.title}</p>
               <p className="mt-0.5 text-sm text-[var(--text-secondary)]">

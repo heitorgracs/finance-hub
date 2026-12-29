@@ -99,7 +99,7 @@
 
   --text-primary: #141414;
   --text-secondary: #5a5a57;
-  --text-tertiary: #72726e;
+  --text-tertiary: #6c6c68;
   --text-inverse: #ffffff;
 
   --accent: #141414;
@@ -110,9 +110,9 @@
 
   --semantic-income: #0a7d63;
   --semantic-income-soft: rgba(10, 125, 99, 0.12);
-  --semantic-expense: #d24a14;
+  --semantic-expense: #bd4010;
   --semantic-expense-light: #e58d66;
-  --semantic-expense-soft: rgba(210, 74, 20, 0.11);
+  --semantic-expense-soft: rgba(189, 64, 16, 0.11);
   --semantic-save: #6b4fe0;
   --semantic-save-soft: rgba(107, 79, 224, 0.12);
   --semantic-invest: #c2317f;

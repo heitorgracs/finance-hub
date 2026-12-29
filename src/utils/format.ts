@@ -20,12 +20,20 @@ function dropNegativeZero(value: number, decimals: number): number {
   return Number(Math.abs(value).toFixed(decimals)) === 0 ? 0 : value;
 }
 
+/** The user's choice for totals, kept by the store. An amount that asks for its decimals is not touched. */
+let isRounded = false;
+export const setRounded = (on: boolean) => {
+  isRounded = on;
+};
+
 /**
  * Formats a numeric value in Brazilian Real (pt-BR), e.g. `R$ 12.450,00`.
  * Normalizes non-breaking spaces to regular spaces for predictable layout & testing.
  */
 export function formatBRL(value: number, options: FormatBRLOptions = {}): string {
-  const { masked = false, compact = false, showSign = false, decimals = 2 } = options;
+  const { masked = false, compact = false, showSign = false } = options;
+  // Less than one real would read as nothing
+  const decimals = options.decimals ?? (isRounded && Math.abs(value) >= 1 ? 0 : 2);
 
   if (masked) {
     return MASKED_CURRENCY;
@@ -254,6 +262,12 @@ export function formatMonthLabel(yyyyMm: string): string {
 /**
  * Formats `YYYY-MM` into short chart/table label, e.g. `dez/26`.
  */
+/** "nov/26, dez/26", or only the ends when there are many: "jan/07 a dez/26". Months in order. */
+export function formatMonthList(months: readonly string[]): string {
+  if (months.length <= 3) return months.map(formatMonthShort).join(', ');
+  return `${formatMonthShort(months[0])} a ${formatMonthShort(months[months.length - 1])}`;
+}
+
 export function formatMonthShort(yyyyMm: string): string {
   const parts = parseYearMonthParts(yyyyMm);
   if (!parts) return yyyyMm;

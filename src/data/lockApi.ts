@@ -4,7 +4,7 @@ import { clearCachedState } from './localCache';
 import { IS_DEMO } from './demo';
 import { isDemoSession } from './demoSession';
 
-/** OFF: nothing to lock, as in the tests or with the server away. NONE: the app has no password yet. */
+/** OFF: nothing to lock, as in the tests or with the server away. NONE: the app has no password, which is optional. */
 export type LockState = 'OFF' | 'NONE' | 'LOCKED' | 'OPEN';
 interface LockInfo {
   state: LockState;
@@ -35,6 +35,14 @@ const subscribe = (tell: () => void) => {
 export const useLock = (): LockInfo | null => useSyncExternalStore(subscribe, () => info);
 export const isEncrypted = (): boolean => info?.state === 'LOCKED' || info?.state === 'OPEN';
 
+/** Tabs of the same browser share the session, and must hear about the password at once. */
+const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('finance_hub_lock');
+channel?.addEventListener('message', () => {
+  void loadLock().then(() => {
+    if (info?.state === 'LOCKED' && !isUpdating()) window.location.reload();
+  });
+});
+
 const STATES: LockState[] = ['OFF', 'NONE', 'LOCKED', 'OPEN'];
 async function call<T>(action = '', body?: object): Promise<T> {
   const res = await fetch(`/api/lock${action}`, {
@@ -43,6 +51,7 @@ async function call<T>(action = '', body?: object): Promise<T> {
   });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) throw new Error(data.error ?? 'O servidor do app não respondeu.');
+  if (body && action !== '/alive') channel?.postMessage(action);
   return data;
 }
 

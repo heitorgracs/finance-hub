@@ -37,7 +37,7 @@ export function DayStrip({ spending, months, day, lastDay, litDays, onDay, onWho
   };
 
   return (
-    <div data-ref="INI-04" className="border-t border-[var(--border-subtle)] py-4">
+    <div data-ref="INI-04" className="border-t border-[var(--border-subtle)] pb-1.5 pt-3">
       <div
         ref={track}
         role="slider"
@@ -48,7 +48,7 @@ export function DayStrip({ spending, months, day, lastDay, litDays, onDay, onWho
         aria-valuemax={lastDay}
         aria-valuenow={day ?? lastDay}
         aria-valuetext={day === null ? 'Mês inteiro' : months ? months[day - 1] : `Dia ${day}`}
-        className="flex h-[86px] cursor-ew-resize touch-pan-y select-none rounded-[6px] pb-6 focus-visible:shadow-[var(--focus-ring)] focus-visible:outline-none"
+        className="flex h-[70px] cursor-ew-resize touch-pan-y select-none rounded-[6px] pb-6 focus-visible:shadow-[var(--focus-ring)] focus-visible:outline-none"
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId);
           setDragging(true);

@@ -1,3 +1,5 @@
+import { groupBy, keepByText } from './stateCache';
+
 const LOCAL_TIME_ZONE = 'America/Sao_Paulo';
 
 const PARTS = new Intl.DateTimeFormat('en-CA', {
@@ -20,6 +22,20 @@ export function currentMonth(now: Date = new Date()): string {
 }
 
 const DAY_MS = 86_400_000;
+
+/** Days since 1970 of a date, whatever comes after the day; NaN when it is not one. */
+export const getDayNumber = keepByText((date) => Date.parse(`${date.slice(0, 10)}T00:00:00Z`) / DAY_MS);
+
+/** Finds the items up to `days` days away from a date, in the order of the list. */
+export function createDayFinder<T extends { date: string }>(list: readonly T[], days: number): (date: string) => T[] {
+  const byDay = groupBy([...list.keys()], (i) => getDayNumber(list[i].date));
+  return (date) => {
+    const day = getDayNumber(date);
+    const found: number[] = [];
+    for (let i = day - days; i <= day + days; i++) found.push(...(byDay.get(i) ?? []));
+    return found.sort((a, b) => a - b).map((i) => list[i]);
+  };
+}
 
 function toIso(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
@@ -46,6 +62,9 @@ function easterMs(year: number): number {
 
 const holidayCache = new Map<number, Set<string>>();
 
+/** The date so many days after, or before. */
+export const addDays = (date: string, days: number): string => toIso(getDayNumber(date) * DAY_MS + days * DAY_MS);
+
 /** Brazilian national bank holidays: days without CDI. */
 function bankHolidays(year: number): Set<string> {
   const cached = holidayCache.get(year);
@@ -62,6 +81,8 @@ function bankHolidays(year: number): Set<string> {
   return days;
 }
 
+export const isBankHoliday = (date: string): boolean => bankHolidays(Number(date.slice(0, 4))).has(date);
+
 function isBusinessDay(ms: number): boolean {
   const day = new Date(ms);
   const weekday = day.getUTCDay();
@@ -77,7 +98,7 @@ export function getNextBusinessDay(date: string): string {
 }
 
 /** Business days (YYYY-MM-DD) of a month, in order. */
-export function getBusinessDays(month: string): string[] {
+export const getBusinessDays = keepByText((month): readonly string[] => {
   const [year, monthNumber] = month.split('-').map(Number);
   const days: string[] = [];
   const end = Date.UTC(year, monthNumber, 1);
@@ -85,4 +106,4 @@ export function getBusinessDays(month: string): string[] {
     if (isBusinessDay(ms)) days.push(toIso(ms));
   }
   return days;
-}
+});

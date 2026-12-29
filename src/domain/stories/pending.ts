@@ -1,6 +1,7 @@
 import { runRecentAudit } from '../auditEngine';
 import { countSuggested, getTagSuggestions } from '../bankCategories';
 import { getPendingTransactions } from '../calculations';
+import { getCofrinhoGaps } from '../cofrinhoPayments';
 import { getCofrinhosToReview } from '../cofrinhos';
 import { getRecurrenceSuggestions } from '../recurrences';
 import type { FinanceState } from '../types';
@@ -38,9 +39,9 @@ export function getPendingTasks(state: FinanceState, newVersion?: string, cloudF
       ? [{ id: 'bank' as const, label: `Entrar de novo: ${banks[0].institutionName}` }]
       : several('bank', 'Entrar de novo nos bancos', banks.length)),
     ...several('audit', 'Ver contas que não fecham', audit),
-    ...(inSetup ? [{ id: 'setup' as const, label: 'Terminar a pré-configuração' }] : []),
+    ...(inSetup ? [{ id: 'setup' as const, label: 'Terminar os primeiros passos' }] : []),
     ...several('review', 'Confirmar lançamentos', getPendingTransactions(state).length),
-    ...several('cofrinhos', 'Conferir cofrinhos', getCofrinhosToReview(state).length),
+    ...several('cofrinhos', 'Conferir cofrinhos', new Set([...getCofrinhosToReview(state).map((c) => c.id), ...getCofrinhoGaps(state).keys()]).size),
     ...(newVersion ? [{ id: 'update' as const, label: 'Atualizar o app', note: newVersion }] : []),
     ...several('recurrences', 'Responder contas fixas', inSetup ? 0 : getRecurrenceSuggestions(state).length),
     ...several('tags', 'Ver tags sugeridas', tags >= MANY_WITHOUT_TAG ? tags : 0),

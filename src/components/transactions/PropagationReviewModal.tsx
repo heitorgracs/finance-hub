@@ -1,11 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, Sparkles } from 'lucide-react';
 import {
   useFinance,
   type PendingMemorySuggestion,
   type PropagationRowOverride,
 } from '../../store/FinanceContext';
+import { replacePrimaryTag } from '../../domain/replacePrimaryTag';
 import { getTagsFor, getTransactionDirection } from '../../domain/classification';
+import type { Transaction } from '../../domain/types';
 import { Modal } from '../ui/MotionPrimitives';
 import { Badge, Button } from '../ui/DataTableControls';
 import { Checkbox } from '../ui/Checkbox';
@@ -15,9 +17,12 @@ import {
   cn,
   formatBRL,
   formatDateBR,
+  formatMonthList,
   formatMonthShort,
   MASKED_CURRENCY,
 } from '../../utils/format';
+
+const PAGE_SIZE = 50;
 
 export interface PropagationReviewModalProps {
   open: boolean;
@@ -53,6 +58,13 @@ export function PropagationReviewModal({
       .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
   }, [suggestion, state.transactions]);
 
+  const [page, setPage] = useState(0);
+  const first = page * PAGE_SIZE;
+  const list = useRef<HTMLDivElement>(null);
+  const goTo = (next: number) => {
+    setPage(next);
+    list.current?.scrollTo({ top: 0 });
+  };
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [rowOverrides, setRowOverrides] = useState<
     Record<string, PropagationRowOverride>
@@ -62,6 +74,7 @@ export function PropagationReviewModal({
     if (open && suggestion) {
       setSelectedIds(new Set(suggestion.siblingIds));
       setRowOverrides({});
+      setPage(0);
     }
   }, [open, suggestion]);
 
@@ -114,12 +127,13 @@ export function PropagationReviewModal({
     });
   };
 
-  const handleRowTagChange = (txId: string, nextVal: string) => {
+  const handleRowTagChange = (tx: Transaction, nextVal: string) => {
+    const txId = tx.id;
     setRowOverrides((prev) => ({
       ...prev,
       [txId]: {
         ...prev[txId],
-        tagIds: nextVal ? [nextVal] : [],
+        tagIds: replacePrimaryTag(tx.tagIds, nextVal),
       },
     }));
     setSelectedIds((prev) => {
@@ -221,22 +235,15 @@ export function PropagationReviewModal({
           </div>
 
           {suggestion.months.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-2.5 text-xs">
-              <span className="inline-flex items-center gap-1 text-[var(--text-tertiary)]">
-                <Calendar className="h-3 w-3" />
-                Meses afetados:
-              </span>
-              {suggestion.months.map((m) => (
-                <Badge key={m} variant="outline" size="sm" className="font-mono-num">
-                  {formatMonthShort(m)}
-                </Badge>
-              ))}
-            </div>
+            <p className="flex items-center gap-1.5 border-t border-[var(--border-subtle)] pt-2.5 text-xs text-[var(--text-secondary)]">
+              <Calendar className="h-3 w-3" />
+              {suggestion.months.length > 3 ? 'De' : 'Em'} {formatMonthList(suggestion.months)}
+            </p>
           )}
         </div>
 
         {/* Sibling Transactions Table (fits comfortably in max-w-5xl without horizontal scroll on desktop) */}
-        <div className="max-h-[52vh] overflow-y-auto overflow-x-auto rounded-[12px] border border-[var(--border-subtle)]">
+        <div ref={list} className="max-h-[52vh] overflow-y-auto overflow-x-auto rounded-[12px] border border-[var(--border-subtle)]">
           <table className="w-full border-collapse text-left text-xs">
             <thead className="sticky top-0 z-10 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-xs font-semibold text-[var(--text-tertiary)]">
               <tr>
@@ -260,7 +267,7 @@ export function PropagationReviewModal({
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
-              {siblings.map((tx) => {
+              {siblings.slice(first, first + PAGE_SIZE).map((tx) => {
                 const isChecked = selectedIds.has(tx.id);
                 const isIncome = tx.type === 'INCOME';
                 const account = accountMap.get(tx.accountId);
@@ -338,7 +345,7 @@ export function PropagationReviewModal({
                       >
                         {privacyMode
                           ? MASKED_CURRENCY
-                          : `${isIncome ? '+' : '-'}${formatBRL(tx.amount)}`}
+                          : `${isIncome ? '+' : '-'}${formatBRL(tx.amount, { decimals: 2 })}`}
                       </span>
                     </td>
                     <td className="whitespace-nowrap px-2.5 py-2.5">
@@ -379,7 +386,7 @@ export function PropagationReviewModal({
                         value={effectiveTagId}
                         ariaLabel={`Nova tag para ${tx.description} (${formatDateBR(tx.date)})`}
                         data-testid={`propagation-row-tag-${tx.id}`}
-                        onChange={(val) => handleRowTagChange(tx.id, val)}
+                        onChange={(val) => handleRowTagChange(tx, val)}
                         className="w-[146px]"
                         options={scopedTagOptions}
                       />
@@ -390,6 +397,21 @@ export function PropagationReviewModal({
             </tbody>
           </table>
         </div>
+        {siblings.length > PAGE_SIZE && (
+          <div className="flex items-center justify-between gap-3 text-xs text-[var(--text-secondary)]">
+            <span>
+              {first + 1} a {Math.min(first + PAGE_SIZE, siblings.length)} de {siblings.length}. A seleção vale para todas.
+            </span>
+            <span className="flex gap-2">
+              <Button size="sm" disabled={page === 0} onClick={() => goTo(page - 1)}>
+                Anteriores
+              </Button>
+              <Button size="sm" disabled={first + PAGE_SIZE >= siblings.length} onClick={() => goTo(page + 1)}>
+                Próximas
+              </Button>
+            </span>
+          </div>
+        )}
       </div>
     </Modal>
   );

@@ -1,4 +1,9 @@
 export type RouteId =
+  | 'path'
+  | 'closing'
+  | 'days'
+  | 'habits'
+  | 'bills'
   | 'home'
   | 'transactions'
   | 'budget'
@@ -58,6 +63,14 @@ export interface BankCardBill {
   totalAmount: number;
 }
 
+/** The value in the currency it is held in, and the official rate that turned it into reais. */
+export interface ForeignValue {
+  currencyCode: string;
+  amount: number;
+  rate: number;
+  rateDate: string; // YYYY-MM-DD
+}
+
 export interface FinancialAccount {
   id: string;
   itemId: string;
@@ -82,6 +95,8 @@ export interface FinancialAccount {
   network?: 'VISA' | 'MASTERCARD' | 'ELO';
   accentColor?: string;
   lastSyncedAt: string;
+  /** Only when the account is not in reais. */
+  foreign?: ForeignValue;
 }
 
 export interface BudgetBucket {
@@ -148,6 +163,8 @@ export interface Transaction {
   userSetFields?: UserSetField[];
   /** The other half of a transfer between own accounts. Always set on both halves. */
   transferPairId?: string;
+  /** The other half of a payment made straight from a cofrinho. Set on both; see `cofrinhoPayments.ts`. */
+  cofrinhoPairId?: string;
   /**
    * Withdrawal from someone else's cofrinho that paid part of this expense: only the rest is
    * the user's spending. Null when the user said it did not.
@@ -166,6 +183,8 @@ export interface Transaction {
   recurrenceId?: string;
   /** Pix to or from this exchange, matched with the exchange's own record. */
   exchange?: 'BINANCE';
+  /** Only when the bank reported it in another currency. */
+  foreign?: ForeignValue;
 }
 
 export interface CreditCardBill {
@@ -199,6 +218,9 @@ export interface B3Position {
   accumulatedFixedYield?: number;
   maturityDate?: string; // YYYY-MM-DD
   rateLabel?: string;
+  /** Fixed income only, to recognise the same bond in the spreadsheet and in Pluggy. */
+  isin?: string;
+  issuer?: string;
   valuationDate: string; // YYYY-MM-DD
   /** Where the price came from, when it is not the broker or the B3 spreadsheet. */
   quoteSource?: 'YAHOO' | 'BINANCE';
@@ -206,6 +228,8 @@ export interface B3Position {
   companyName?: string;
   /** Daily closes of the last weeks, oldest first, to compare with a past day. */
   closes?: { date: string; price: number }[];
+  /** Only when it is not held in reais. Every other value here is already in reais. */
+  foreign?: ForeignValue;
 }
 
 export interface B3DividendEvent {
@@ -214,6 +238,8 @@ export interface B3DividendEvent {
   eventType: 'DIVIDENDO' | 'JCP' | 'RENDIMENTO_FII';
   paymentDate: string; // YYYY-MM-DD
   netAmount: number;
+  /** Two brokers may pay the same amount on the same day. Missing in what came before it was kept. */
+  brokerName?: string;
   reinvested: boolean;
   status?: 'PAID' | 'PROVISIONED';
 }
@@ -305,6 +331,8 @@ export interface BenchmarkPoint {
   /** Null when there are no quotes for the month: never a guess. */
   portfolioMonthly: number | null; // %
   cdiMonthly: number; // %
+  /** Read after the end of the month. Absent when it is not known. */
+  isComplete?: boolean;
   ibovMonthly: number | null; // %
   portfolioAccumulated: number | null; // %
   cdiAccumulated: number; // %
@@ -315,13 +343,22 @@ export interface UserPreferences {
   userName: string;
   referenceMonthlyIncome: number;
   budgetMode: BudgetAllocationMode;
-  financialMonthStartDay: number;
   creditCardReferenceMode: CreditCardReferenceMode;
   autoClassifyOnSync: boolean;
   /** Absent means on. */
   checkForUpdates?: boolean;
   /** Minutes without use until the app asks for the password again. 0 never asks. Absent: 15. */
   autoLockMinutes?: number;
+  /** Absent: the path when there is a goal, or the month. */
+  firstRoute?: 'path' | 'home';
+  /** How the month divides the spending when it opens: by how often, or by how it was paid. Absent: RHYTHM. */
+  spendingView?: 'RHYTHM' | 'METHOD';
+  /** Opens with the amounts hidden. Absent: as they were left. */
+  startHidden?: boolean;
+  /** Totals and figures without cents. Each entry keeps its own. */
+  roundTotals?: boolean;
+  /** Reads the banks again when the app opens. */
+  syncOnOpen?: boolean;
 }
 
 export interface MerchantMemoryEntry {
@@ -334,8 +371,8 @@ export interface MerchantMemoryEntry {
 }
 
 /**
- * SAVINGS: day-to-day money parked in a cofrinho, reported as "guardado".
- * INVESTMENT: long-term money, counted in Liberdade Financeira. Absent means INVESTMENT.
+ * Whether a cofrinho counts for the investment goal in Orçamento: INVESTMENT does, SAVINGS does not.
+ * Absent means INVESTMENT. On Home both are "Guardado"; see `splitPutAside`.
  */
 export type CofrinhoPurpose = 'INVESTMENT' | 'SAVINGS';
 
@@ -358,8 +395,121 @@ export interface CofrinhoSnapshot {
   needsReview?: boolean;
   /** Ended by the user: its history still counts, but it leaves the lists. */
   closed?: boolean;
+  /** Withdrawals without a record that the user chose not to look for. */
+  ignoredGap?: number;
   /** Both cofrinhos as they were before the user joined them, so that it can be undone. */
   joined?: { before: CofrinhoSnapshot; other: CofrinhoSnapshot };
+}
+
+/** What the user wants the money for. The dates are always worked out, never stored: see `goals.ts`. */
+export type GoalKind = 'BUY' | 'SAVE' | 'DEBT';
+export type PurchaseType = 'CAR' | 'MOTORCYCLE' | 'HOME' | 'TRIP' | 'DEVICE' | 'WORKS' | 'COURSE' | 'PARTY' | 'OTHER';
+
+export interface Purchase {
+  type: PurchaseType;
+  /** Costs besides the price, paid once. */
+  once: number;
+  /** Costs of every month after it is bought. */
+  after: number;
+  tradeIn: number;
+  payment: 'CASH' | 'INSTALLMENTS' | 'FINANCED';
+  down: number;
+  installments: number;
+  /** % a month, only when financed. */
+  rate: number;
+  /** The price of a trip told by its parts. */
+  trip?: { people: number; days: number; fare: number; daily: number };
+}
+
+/** A debt typed by hand, or a copy of the contract while `debtId` has none. */
+export interface GoalDebt {
+  installment: number;
+  left: number;
+  /** % a month. */
+  rate: number;
+}
+
+export interface Goal {
+  id: string;
+  kind: GoalKind;
+  name: string;
+  /** What it costs, or how much to save. 0 for a debt. */
+  price: number;
+  purchase?: Purchase;
+  debtId?: string;
+  debt?: GoalDebt;
+  /** What is already put aside for it. Without an amount, all that the cofrinho has left. */
+  cofrinhos: { id: string; amount?: number }[];
+  /** Whatever fits in the month, enough to be ready by a month, or the same every month. */
+  pace: 'FREE' | 'DATE' | 'AMOUNT';
+  by?: string; // YYYY-MM
+  monthly?: number;
+  /** In a tight month it still takes its part, instead of letting the date wait. */
+  isFirm?: boolean;
+}
+
+/** What the user decided for a month, to be compared with what the bank shows after it. */
+export interface MonthAgreement {
+  month: string; // YYYY-MM
+  /** Spending of a tag: what it was on average and what was agreed. */
+  limits: { tagId: string; was: number; limit: number }[];
+  /** How much each goal should receive, and the month it would be ready. */
+  goals: { goalId: string; amount: number; end: string | null }[];
+  /** Bills the user said would stop. The app cancels nothing: the closing looks for them. */
+  cuts?: { id: string; name: string; amount: number }[];
+}
+
+/** How much and when: day of the month, or which working day of it. */
+export interface IncomePayment {
+  amount: number;
+  day: number;
+  isBusiness: boolean;
+}
+
+/** An income as the user confirmed it. */
+export interface IncomePlan {
+  id: string;
+  name: string;
+  /** What the bank calls who pays it. Empty when it was typed. */
+  keys: string[];
+  /** Every month, every two weeks, every week, or without a date. */
+  rhythm: 'MONTH' | 'HALF' | 'WEEK' | 'LOOSE';
+  /** A date it came or will come, to count the weeks from. */
+  since?: string; // YYYY-MM-DD
+  payments: IncomePayment[];
+}
+
+export interface SpendingEase {
+  /** The part that will be gone at the end: 0.2 is 20% less. */
+  cut: number;
+  from: string; // YYYY-MM
+  /** What the purchases took from a month back then. */
+  was: number;
+}
+
+export interface PathPlan {
+  /** By importance; the first is the one the app opens on. */
+  goals: Goal[];
+  order: 'TOGETHER' | 'ONE_BY_ONE';
+  incomeVaries?: boolean;
+  /** Before the incomes had days of their own. */
+  payDay?: number;
+  incomes?: IncomePlan[];
+  /** Every month to investments. Absent: the average of the last months. */
+  investing?: number;
+  /** Purchases that fall little by little, from what they were when it was chosen. */
+  ease?: SpendingEase;
+  /** What was typed while no bank shows a whole month. What the bank shows takes its place. */
+  typed?: { bills: { name: string; amount: number; essential: boolean }[]; habits: { name: string; amount: number }[] };
+  /** One per month, oldest first. */
+  agreements: MonthAgreement[];
+}
+
+/** Answers of the setup not confirmed yet, so that it can stop and go on later. Only the setup reads them. */
+export interface SetupDraft {
+  step: number;
+  seen: number;
+  answers: Record<string, unknown>;
 }
 
 export interface FinanceState {
@@ -378,6 +528,7 @@ export interface FinanceState {
    * Absent if never offered.
    */
   setup?: 'PENDING' | 'LATER' | 'REVIEW' | 'DONE';
+  setupDraft?: SetupDraft;
   b3Positions: B3Position[];
   b3Dividends: B3DividendEvent[];
   debts: DebtContract[];
@@ -385,6 +536,8 @@ export interface FinanceState {
   preferences: UserPreferences;
   merchantMemory?: MerchantMemoryEntry[];
   cofrinhos?: CofrinhoSnapshot[];
+  /** Goals and what was agreed about the months. Absent until the user has one. */
+  path?: PathPlan;
   /** Bank ids of transactions the user deleted, so that a sync does not bring them back. */
   deletedPluggyTransactionIds?: string[];
 }
@@ -399,8 +552,6 @@ export interface ToastMessage {
 export type TransactionFlowScope = 'ALL' | 'INCOME' | 'EXPENSE' | 'INVESTMENTS';
 
 export interface TransactionFilterPreset {
-  /** Opens this tab instead of the history. */
-  tab?: 'recurrence';
   search?: string;
   type?: TransactionType | 'ALL';
   flowScope?: TransactionFlowScope;

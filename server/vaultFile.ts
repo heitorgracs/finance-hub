@@ -27,13 +27,15 @@ export interface VaultHeader {
   recovery: SealedKey;
 }
 
-function seal(key: Buffer, data: Uint8Array, bound: string): Buffer {
+/** In pieces: the database may have hundreds of megabytes, and each copy of it takes time. */
+function sealParts(key: Buffer, data: Uint8Array, bound: string): Buffer[] {
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
   cipher.setAAD(Buffer.from(bound));
-  const body = Buffer.concat([cipher.update(data), cipher.final()]);
-  return Buffer.concat([iv, cipher.getAuthTag(), body]);
+  const body = [cipher.update(data), cipher.final()];
+  return [iv, cipher.getAuthTag(), ...body];
 }
+const seal = (key: Buffer, data: Uint8Array, bound: string): Buffer => Buffer.concat(sealParts(key, data, bound));
 
 /** Null when the key is wrong or a single byte was changed. */
 function unseal(key: Buffer, box: Buffer, bound: string): Buffer | null {
@@ -42,7 +44,10 @@ function unseal(key: Buffer, box: Buffer, bound: string): Buffer | null {
   cipher.setAAD(Buffer.from(bound));
   cipher.setAuthTag(box.subarray(IV_BYTES, IV_BYTES + TAG_BYTES));
   try {
-    return Buffer.concat([cipher.update(box.subarray(IV_BYTES + TAG_BYTES)), cipher.final()]);
+    const data = cipher.update(box.subarray(IV_BYTES + TAG_BYTES));
+    // Only checks: this kind of cipher has nothing left to give at the end
+    cipher.final();
+    return data;
   } catch {
     return null;
   }
@@ -70,11 +75,12 @@ export async function openKey(sealed: SealedKey, secret: string, id: string): Pr
   return dataKey;
 }
 
-export function packVault(header: VaultHeader, dataKey: Buffer, data: Uint8Array): Buffer {
+/** The file in pieces, in order. Joining them would only copy them once more. */
+export function packVault(header: VaultHeader, dataKey: Buffer, data: Uint8Array): Buffer[] {
   const head = Buffer.from(JSON.stringify(header));
   const size = Buffer.alloc(4);
   size.writeUInt32BE(head.length);
-  return Buffer.concat([MAGIC, size, head, seal(dataKey, data, header.id)]);
+  return [MAGIC, size, head, ...sealParts(dataKey, data, header.id)];
 }
 
 function split(file: Buffer): { header: VaultHeader; box: Buffer } {

@@ -1,13 +1,10 @@
 import type { FinanceState } from '../domain/types';
+import { isSame } from './stateChanges';
 
 type Dict = Record<string, unknown>;
 
 const isDict = (value: unknown): value is Dict =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
-
-function same(a: unknown, b: unknown): boolean {
-  return a === b || JSON.stringify(a) === JSON.stringify(b);
-}
 
 /** Identity of a list item; null when the list has none and must be merged as one value. */
 function getItemKey(item: unknown): string | null {
@@ -52,9 +49,9 @@ function mergeLists(base: unknown[], local: unknown[], server: unknown[]): unkno
 }
 
 function mergeValue(base: unknown, local: unknown, server: unknown): unknown {
-  if (same(local, server)) return local;
-  if (same(local, base)) return server;
-  if (same(server, base)) return local;
+  if (isSame(local, server)) return local;
+  if (isSame(local, base)) return server;
+  if (isSame(server, base)) return local;
   if (Array.isArray(local) && Array.isArray(server)) {
     return mergeLists(Array.isArray(base) ? base : [], local, server);
   }

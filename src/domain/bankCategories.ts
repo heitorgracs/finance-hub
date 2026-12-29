@@ -1,4 +1,6 @@
 import { isReportableTransaction, round2 } from './calculations';
+import { createPersonFinder, guessCode, isDelivery, PEOPLE } from './payeeGuess';
+import { createPicker } from './stateCache';
 import type { BudgetBucket, FinanceState, Tag, Transaction } from './types';
 
 interface Target {
@@ -66,6 +68,10 @@ const TARGETS: Target[] = [
   },
 ];
 
+/** Created when the first steps find payments to people. */
+export const PEOPLE_TAG: Tag = { id: 'tag-pessoas', name: 'Pagamentos a outras pessoas', color: '#94A3B8', scope: 'EXPENSE' };
+TARGETS.push({ tags: [PEOPLE_TAG, { id: PEOPLE_TAG.id, name: 'Pessoas' }], bucketId: '', categories: { [PEOPLE]: 'Pix para pessoas' } });
+
 /** Cashback arrives under shopping, and it is not a purchase. */
 const IGNORED = ['0809'];
 
@@ -108,20 +114,25 @@ export interface TagSuggestion {
 }
 
 const canSuggest = (tx: Transaction) =>
-  Boolean(tx.bankCategory) &&
   tx.type === 'EXPENSE' &&
   tx.tagIds.length === 0 &&
   !tx.review &&
   !tx.reserveUse &&
   !tx.userSetFields?.includes('tagIds') &&
   isReportableTransaction(tx);
+const pickSuggested = createPicker(() => canSuggest);
 
-/** Tags for spending without one, from the bank's own category. Nothing changes until the user agrees. */
-export function getTagSuggestions(state: Pick<FinanceState, 'transactions' | 'tags' | 'buckets'>): TagSuggestion[] {
+/** The tag for payments to people, there or still to be created. */
+export const findPeopleTag = (tags: Tag[]): Tag | undefined => findTag(tags, TARGETS.at(-1)!);
+
+/** Tags for spending without one, from the bank's own category or, when it says nothing, from the name. Nothing changes until the user agrees. */
+export function getTagSuggestions(state: Pick<FinanceState, 'transactions' | 'tags' | 'buckets' | 'accounts' | 'preferences'>): TagSuggestion[] {
+  const isPerson = createPersonFinder(state);
   const found = new Map<string, TagSuggestion & { counts: Map<string, number> }>();
-  for (const tx of state.transactions) {
-    if (!canSuggest(tx)) continue;
-    const match = findTarget(tx.bankCategory!);
+  for (const tx of pickSuggested(state)) {
+    const code = guessCode(tx);
+    const match =
+      (isDelivery(code) ? null : findTarget(tx.bankCategory ?? '')) ?? findTarget(code) ?? (isPerson(tx) ? findTarget(PEOPLE) : null);
     const tag = match && findTag(state.tags, match.target);
     if (!match || !tag) continue;
     const { bucketId } = match.target;

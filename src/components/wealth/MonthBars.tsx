@@ -56,7 +56,7 @@ export function MonthBars({
             }}
             className="flex min-w-0 flex-1 flex-col rounded-[6px] text-xs text-[var(--text-secondary)]"
           >
-            <span className="relative mt-7 flex w-full flex-1 items-end justify-center">
+            <span className="relative mt-5 flex w-full flex-1 items-end justify-center">
               <span
                 className="relative flex w-[62%] max-w-[34px] flex-col justify-end fh-grow"
                 style={{

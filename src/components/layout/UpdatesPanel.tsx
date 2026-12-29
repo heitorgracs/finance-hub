@@ -129,8 +129,8 @@ export function UpdatesPanel() {
       </span>
       <span className="shrink-0 font-medium tabular-nums">
         {masked
-          ? formatBRL(0, { masked })
-          : formatBRL(tx.type === 'INCOME' ? tx.amount : -tx.amount, { showSign: tx.type === 'INCOME' })}
+          ? formatBRL(0, { decimals: 2, masked })
+          : formatBRL(tx.type === 'INCOME' ? tx.amount : -tx.amount, { decimals: 2, showSign: tx.type === 'INCOME' })}
       </span>
     </>
   );
@@ -161,8 +161,8 @@ export function UpdatesPanel() {
     );
 
   const figures = [
-    { n: news.incoming.length, label: news.incoming.length === 1 ? 'entrada' : 'entradas', note: formatBRL(news.incomingSum, { masked }), color: 'var(--semantic-income)' },
-    { n: news.outgoing.length, label: news.outgoing.length === 1 ? 'saída' : 'saídas', note: formatBRL(news.outgoingSum, { masked }), color: 'var(--semantic-expense)' },
+    { n: news.incoming.length, label: news.incoming.length === 1 ? 'entrada' : 'entradas', note: formatBRL(news.incomingSum, { decimals: 2, masked }), color: 'var(--semantic-income)' },
+    { n: news.outgoing.length, label: news.outgoing.length === 1 ? 'saída' : 'saídas', note: formatBRL(news.outgoingSum, { decimals: 2, masked }), color: 'var(--semantic-expense)' },
     { n: news.future.length, label: 'com data futura', note: 'fora das somas', color: 'var(--flow-other)' },
     { n: news.own.length, label: 'entre suas contas', note: 'fora das somas', color: 'var(--flow-other)' },
     { n: news.changed.length, label: news.changed.length === 1 ? 'mudou no banco' : 'mudaram no banco', note: 'antes e depois', color: 'var(--text-primary)' },

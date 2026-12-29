@@ -1,58 +1,33 @@
-import React from 'react';
+import { useEffect } from 'react';
 import { AnimatePresence, MotionConfig } from 'motion/react';
 import { FinanceProvider, useFinance } from './store/FinanceContext';
 import { PageTransition } from './components/ui/MotionPrimitives';
 import { LockGate } from './components/lock/LockGate';
 import { AppShell } from './components/layout/AppShell';
+import { LazyScreen } from './components/layout/LazyScreen';
+import { preloadScreens } from './components/layout/screens';
 import { HoverTipProvider } from './components/ui/HoverTip';
+import { PACE } from './hooks/useTweened';
 import { HomePage } from './pages/HomePage';
-import { TransactionsPage } from './pages/TransactionsPage';
-import { BudgetPage } from './pages/BudgetPage';
-import { AccountsPage } from './pages/AccountsPage';
-import { InvoicesPage } from './pages/InvoicesPage';
-import { InvestmentsPage } from './pages/InvestmentsPage';
-import { YieldsPage } from './pages/YieldsPage';
-import { DebtsPage } from './pages/DebtsPage';
-import { TagsPage } from './pages/TagsPage';
-import { SettingsPage } from './pages/SettingsPage';
 import type { FinanceDataProvider } from './data/provider';
-import type { RouteId } from './domain/types';
 
-function renderRoute(route: RouteId): React.ReactNode {
-  switch (route) {
-    case 'home':
-      return <HomePage />;
-    case 'transactions':
-      return <TransactionsPage />;
-    case 'budget':
-      return <BudgetPage />;
-    case 'accounts':
-      return <AccountsPage />;
-    case 'invoices':
-      return <InvoicesPage />;
-    case 'investments':
-      return <InvestmentsPage />;
-    case 'yields':
-      return <YieldsPage />;
-    case 'debts':
-      return <DebtsPage />;
-    case 'tags':
-      return <TagsPage />;
-    case 'settings':
-      return <SettingsPage />;
-    default:
-      return <HomePage />;
-  }
-}
+/** After the figure of Home has settled: until then the computer is busy with it. */
+const PRELOAD_DELAY_MS = PACE.open.ms + 900;
 
 function FinanceRouter() {
-  const { activeRoute } = useFinance();
+  const { activeRoute, isReady } = useFinance();
+
+  useEffect(() => {
+    if (!isReady) return;
+    const timer = window.setTimeout(() => void preloadScreens(), PRELOAD_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [isReady]);
 
   return (
     <AppShell>
       <AnimatePresence mode="wait">
         <PageTransition key={activeRoute} routeKey={activeRoute}>
-          {renderRoute(activeRoute)}
+          {activeRoute === 'home' ? <HomePage /> : <LazyScreen route={activeRoute} />}
         </PageTransition>
       </AnimatePresence>
     </AppShell>

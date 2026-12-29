@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useMemo, useState } from 'react';
 import type { Transaction, TransactionType } from '../../domain/types';
 import { getInvoiceMonthForDate, round2 } from '../../domain/calculations';
 import { getDirection, getTagsFor } from '../../domain/classification';
+import { getCofrinhoAccountId, getPaidFrom, getPayingCofrinhos } from '../../domain/cofrinhoPayments';
 import { todayIso } from '../../domain/localDate';
 import { useFinance } from '../../store/FinanceContext';
 import { cn } from '../../utils/format';
@@ -10,6 +11,9 @@ import { Button } from '../ui/DataTableControls';
 import { InlineSelect } from '../ui/InlineSelect';
 import { resolveInstitutionDisplay } from '../ui/InstitutionBadge';
 import { Modal, SegmentedControl } from '../ui/MotionPrimitives';
+
+/** Marks a choice of the account list that is a cofrinho. */
+const COFRINHO = 'cofrinho:';
 
 function defaultDateInMonth(month: string): string {
   const today = todayIso();
@@ -20,10 +24,12 @@ function defaultDateInMonth(month: string): string {
 export interface TransactionFormModalProps {
   /** The transaction to edit, 'new' for a manual entry, null while closed. */
   target: Transaction | 'new' | null;
+  /** A new entry already set to be paid from this cofrinho. */
+  fromCofrinhoId?: string;
   onClose: () => void;
 }
 
-export function TransactionFormModal({ target, onClose }: TransactionFormModalProps) {
+export function TransactionFormModal({ target, fromCofrinhoId, onClose }: TransactionFormModalProps) {
   const { state, selectedMonth, addTransaction, updateTransaction } = useFinance();
   const editingTx = target === 'new' ? null : target;
   const accountMap = useMemo(() => new Map(state.accounts.map((a) => [a.id, a])), [state.accounts]);
@@ -34,6 +40,8 @@ export function TransactionFormModal({ target, onClose }: TransactionFormModalPr
   const [formDescription, setFormDescription] = useState('');
   const [formBucketId, setFormBucketId] = useState<string | null>(null);
   const [formAccountId, setFormAccountId] = useState<string>(() => state.accounts[0]?.id ?? '');
+  const cofrinhos = useMemo(() => getPayingCofrinhos(state), [state]);
+  const paidFrom = editingTx ? getPaidFrom(state, editingTx) : null;
   const [formTagIds, setFormTagIds] = useState<string[]>([]);
   const [formInstallments, setFormInstallments] = useState(1);
   const [formNotes, setFormNotes] = useState('');
@@ -51,7 +59,7 @@ export function TransactionFormModal({ target, onClose }: TransactionFormModalPr
     setFormDate(tx?.date ?? defaultDateInMonth(selectedMonth));
     setFormDescription(tx?.description ?? '');
     setFormBucketId(tx?.bucketId ?? null);
-    setFormAccountId(tx?.accountId ?? state.accounts[0]?.id ?? '');
+    setFormAccountId(tx?.accountId ?? (fromCofrinhoId ? COFRINHO + fromCofrinhoId : (state.accounts[0]?.id ?? '')));
     setFormTagIds(tx ? [...tx.tagIds] : []);
     setFormInstallments(1);
     setFormNotes(tx?.notes ?? '');
@@ -74,7 +82,14 @@ export function TransactionFormModal({ target, onClose }: TransactionFormModalPr
       setFormError('Informe a data do lançamento.');
       return;
     }
-    const targetAccountId = formAccountId || state.accounts[0]?.id || '';
+    const cofrinho = formAccountId.startsWith(COFRINHO)
+      ? cofrinhos.find((c) => c.id === formAccountId.slice(COFRINHO.length))
+      : undefined;
+    if (cofrinho && formType !== 'EXPENSE') {
+      setFormError('Um cofrinho só pode pagar uma saída. Para outros casos, escolha a conta.');
+      return;
+    }
+    const targetAccountId = (cofrinho ? getCofrinhoAccountId(state, cofrinho) : formAccountId) || state.accounts[0]?.id || '';
     if (!targetAccountId) {
       setFormError('Selecione uma conta.');
       return;
@@ -140,7 +155,8 @@ export function TransactionFormModal({ target, onClose }: TransactionFormModalPr
         notes: formNotes.trim() || undefined,
       },
       {
-        installmentsCount: isTransfer ? 1 : formInstallments,
+        installmentsCount: isTransfer || cofrinho ? 1 : formInstallments,
+        fromCofrinhoId: cofrinho?.id,
       }
     );
 
@@ -194,6 +210,7 @@ export function TransactionFormModal({ target, onClose }: TransactionFormModalPr
             const allowed = getTagsFor(state.tags, directionOf(type)).map((tag) => tag.id);
             setFormTagIds((prev) => prev.filter((id) => allowed.includes(id)));
             if (type !== 'EXPENSE') setFormBucketId(null);
+            if (type !== 'EXPENSE' && formAccountId.startsWith(COFRINHO)) setFormAccountId(state.accounts[0]?.id ?? '');
             setFormType(type);
           }}
           options={[
@@ -312,7 +329,7 @@ export function TransactionFormModal({ target, onClose }: TransactionFormModalPr
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
-              Conta / Cartão
+              {formType === 'EXPENSE' ? 'Pago com' : 'Conta / Cartão'}
             </label>
             <InlineSelect
               size="md"
@@ -321,7 +338,8 @@ export function TransactionFormModal({ target, onClose }: TransactionFormModalPr
               ariaLabel="Conta ou cartão"
               data-testid="tx-account-select"
               className="h-10 w-full"
-              options={state.accounts.map((acc) => {
+              disabled={paidFrom !== null}
+              options={(paidFrom !== null ? [] : state.accounts).map((acc) => {
                 const resolved = resolveInstitutionDisplay(
                   acc.institutionName,
                   acc.name,
@@ -336,11 +354,17 @@ export function TransactionFormModal({ target, onClose }: TransactionFormModalPr
                       : resolved.accountLabel,
                   color: resolved.color,
                 };
-              })}
+              }).concat(
+                paidFrom !== null
+                  ? [{ value: formAccountId, label: `Cofrinho ${paidFrom}`, color: 'var(--semantic-save)' }]
+                  : editingTx || formType !== 'EXPENSE'
+                    ? []
+                    : cofrinhos.map((c) => ({ value: COFRINHO + c.id, label: `Cofrinho ${c.name}`, color: 'var(--semantic-save)' }))
+              )}
             />
           </div>
 
-          {!editingTx && formType !== 'TRANSFER' && (
+          {!editingTx && formType !== 'TRANSFER' && !formAccountId.startsWith(COFRINHO) && (
             <div>
               <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
                 Parcelas

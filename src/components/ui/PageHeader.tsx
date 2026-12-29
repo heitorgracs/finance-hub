@@ -20,7 +20,7 @@ export interface PageHeaderProps {
 export function PageHeader({ title, code, headline, detail, aside, tools, className }: PageHeaderProps) {
   return (
     <header
-      className={cn('grid grid-cols-[minmax(0,1fr)] gap-x-12 gap-y-5 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start', className)}
+      className={cn('grid grid-cols-[minmax(0,1fr)] gap-x-12 gap-y-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start', className)}
     >
       <div className="min-w-0">
         {/* The menu already shows the name of the screen */}
@@ -30,10 +30,10 @@ export function PageHeader({ title, code, headline, detail, aside, tools, classN
             {typeof headline === 'string' ? <Phrases text={headline} /> : headline}
           </Headline>
         )}
-        {detail && <Lead data-ref={`${code}-02`} className="mt-4">{detail}</Lead>}
+        {detail && <Lead data-ref={`${code}-02`} className="mt-3">{detail}</Lead>}
       </div>
       {aside && <div className="flex flex-wrap items-center gap-2 lg:justify-end">{aside}</div>}
-      {tools && <div className="flex flex-wrap items-center gap-2 lg:col-span-2 lg:mt-3">{tools}</div>}
+      {tools && <div className="flex flex-wrap items-center gap-2 lg:col-span-2">{tools}</div>}
     </header>
   );
 }
@@ -83,7 +83,7 @@ export function Headline({
 
 export function Lead({ className, children, ...rest }: React.HTMLAttributes<HTMLParagraphElement>) {
   return (
-    <p className={cn('max-w-[66ch] text-[17px] leading-relaxed text-[var(--text-secondary)]', className)} {...rest}>
+    <p className={cn('max-w-[92ch] text-[17px] leading-relaxed text-[var(--text-secondary)]', className)} {...rest}>
       {children}
     </p>
   );
@@ -145,12 +145,12 @@ export const Fact = React.forwardRef<
       ref={ref}
       type="button"
       className={cn(
-        'block w-full py-5 text-left transition-colors duration-150 hover:bg-[var(--bg-subtle)] md:px-6 md:first:pl-0',
+        'block w-full py-2 text-left transition-colors duration-150 hover:bg-[var(--bg-subtle)] md:px-6 md:first:pl-0',
         className
       )}
       {...rest}
     >
-      <span className="block text-[clamp(22px,2.1vw,30px)] font-normal leading-tight tracking-[-0.025em] text-[var(--text-primary)] tabular-nums">
+      <span className="block text-[clamp(22px,1.9vw,27px)] font-normal leading-tight tracking-[-0.025em] text-[var(--text-primary)] tabular-nums">
         {value}
       </span>
       <span className="mt-1 block text-sm text-[var(--text-secondary)]">{label}</span>

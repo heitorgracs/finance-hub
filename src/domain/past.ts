@@ -7,7 +7,8 @@ import {
   shiftMonth,
 } from './calculations';
 import { getBankCashEffect } from './reconciliation';
-import type { B3Position, CofrinhoSnapshot, FinanceState, Transaction } from './types';
+import { createPicker } from './stateCache';
+import type { B3Position, CofrinhoSnapshot, FinanceState, FinancialAccount, Transaction } from './types';
 
 export function shiftDay(date: string, days: number): string {
   return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
@@ -21,12 +22,9 @@ const boughtOn = (tx: Transaction): string =>
 
 /** Estimated yield of one cofrinho after `date`, whether or not it counts as income. */
 function getYieldSince(state: FinanceState, snap: CofrinhoSnapshot, date: string, until: string): number {
-  const view = {
-    ...state,
-    cofrinhos: (state.cofrinhos ?? []).map((c) => ({ ...c, countYieldAsIncome: c.id === snap.id })),
-  };
+  const isIt = (other: CofrinhoSnapshot) => other === snap && !snap.excludeFromTotals;
   const upTo = (month: string, day: string) =>
-    getCofrinhoIncomeYieldItems(view, month, day).reduce((sum, item) => sum + item.amount, 0);
+    getCofrinhoIncomeYieldItems(state, month, day, isIt).reduce((sum, item) => sum + item.amount, 0);
   let total = -upTo(date.slice(0, 7), date);
   for (let month = date.slice(0, 7); month <= until.slice(0, 7); month = shiftMonth(month, 1)) {
     total += upTo(month, until);
@@ -39,6 +37,17 @@ export function getCloseAt(position: Pick<B3Position, 'closes'>, date: string): 
   return position.closes?.filter((c) => c.date <= date).at(-1)?.price ?? null;
 }
 
+const getCardIds = (accounts: FinancialAccount[]) =>
+  new Set(accounts.filter((a) => a.type === 'CREDIT_CARD').map((a) => a.id));
+
+const pickBetween = createPicker(
+  (_state: FinanceState, after: string, until: string) => (tx) => tx.date.slice(0, 10) > after && tx.date.slice(0, 10) <= until
+);
+const pickUntil = createPicker((_state: FinanceState, date: string, accounts: FinancialAccount[]) => {
+  const cards = getCardIds(accounts);
+  return (tx) => (cards.has(tx.accountId) ? boughtOn(tx) : tx.date.slice(0, 10)) <= date;
+});
+
 /**
  * The state as it was at the end of a past day, so that the same calculations can be run on it.
  * Balances are today's with every later movement undone; the cofrinhos also lose the estimated
@@ -46,8 +55,8 @@ export function getCloseAt(position: Pick<B3Position, 'closes'>, date: string): 
  */
 export function getStateAt(state: FinanceState, date: string, today: string): FinanceState | null {
   if (!state.transactions.some((tx) => tx.date.slice(0, 10) <= date)) return null;
-  const cards = new Set(state.accounts.filter((a) => a.type === 'CREDIT_CARD').map((a) => a.id));
-  const later = state.transactions.filter((tx) => tx.date.slice(0, 10) > date && tx.date.slice(0, 10) <= today);
+  const cards = getCardIds(state.accounts);
+  const later = pickBetween(state, date, today);
 
   const resolve = createCofrinhoResolver(state.cofrinhos);
   const cofrinhos = (state.cofrinhos ?? []).map((snap) => {
@@ -75,9 +84,7 @@ export function getStateAt(state: FinanceState, date: string, today: string): Fi
       if (account.reservesBalance > 0) undone = 0;
       return { ...account, availableBalance: round2(account.availableBalance - cash), reservesBalance: reserves };
     }),
-    transactions: state.transactions.filter(
-      (tx) => (cards.has(tx.accountId) ? boughtOn(tx) : tx.date.slice(0, 10)) <= date
-    ),
+    transactions: pickUntil(state, date, state.accounts),
     b3Positions: state.b3Positions.map((position) => {
       const price = position.closes ? getCloseAt(position, date) : null;
       return price === null ? position : { ...position, currentPrice: price, netValue: round2(position.quantity * price) };

@@ -9,7 +9,7 @@ import { Button } from '../components/ui/DataTableControls';
 import { TipContent, useHoverTip, type TipRow } from '../components/ui/HoverTip';
 import { InlineFigure, PageHeader } from '../components/ui/PageHeader';
 import { Sentence } from '../components/wealth';
-import { getBucketProgress, getCreditCardInvoices, type BucketProgressItem } from '../domain/calculations';
+import { getBucketProgress, getCreditCardInvoices, getMonthlySummary, splitPutAside, type BucketProgressItem } from '../domain/calculations';
 import { todayIso } from '../domain/localDate';
 import {
   formatShare,
@@ -196,7 +196,8 @@ export function BudgetPage() {
         />
       );
     }
-    const { actualIncome, totalExpenseActual, totalInvestmentActual, guardado } = progress;
+    const { actualIncome, totalExpenseActual } = progress;
+    const { saved, invested } = splitPutAside(getMonthlySummary(state, selectedMonth, today));
     const leftover = getBudgetLeftover(progress, card);
     return (
       <div data-testid="budget-equation">
@@ -206,11 +207,11 @@ export function BudgetPage() {
           rows={[
             { label: 'Entrou', amount: actualIncome },
             { label: 'Gasto', amount: -totalExpenseActual },
-            ...(totalInvestmentActual !== 0
-              ? [{ label: totalInvestmentActual < 0 ? 'Resgatado' : 'Investido', amount: -totalInvestmentActual }]
+            ...(invested !== 0
+              ? [{ label: invested < 0 ? 'Resgatado' : 'Investido', amount: -invested }]
               : []),
-            ...(guardado !== 0
-              ? [{ label: guardado < 0 ? 'Retirado do guardado' : 'Guardado', amount: -guardado }]
+            ...(saved !== 0
+              ? [{ label: saved < 0 ? 'Retirado do guardado' : 'Guardado', amount: -saved }]
               : []),
             ...(card.later !== 0 ? [{ label: 'Ainda no cartão', amount: card.later }] : []),
             ...(card.earlier !== 0
@@ -255,7 +256,7 @@ export function BudgetPage() {
   return (
     <div>
       <PageHeader
-        title="Orçamento"
+        title="Limites"
         code="ORC"
         headline={<Sentence plain masked={masked} parts={headline} />}
         detail={sentence.map((part, i) => {
@@ -291,7 +292,7 @@ export function BudgetPage() {
       />
 
       {spending.length > 0 && (
-        <section aria-labelledby="budget-spending" data-ref="ORC-03" className="mt-9">
+        <section aria-labelledby="budget-spending" data-ref="ORC-03" className="mt-6">
           <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 border-b border-[var(--border-subtle)] pb-3">
             <h2 id="budget-spending" className="text-lg font-medium text-[var(--text-primary)]">
               Para gastar
@@ -328,7 +329,7 @@ export function BudgetPage() {
       )}
 
       {investing.length > 0 && (
-        <section aria-labelledby="budget-investing" data-ref="ORC-04" className="mt-7">
+        <section aria-labelledby="budget-investing" data-ref="ORC-04" className="mt-5">
           <h2
             id="budget-investing"
             className="border-b border-[var(--border-subtle)] pb-3 text-lg font-medium text-[var(--text-primary)]"

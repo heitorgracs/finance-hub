@@ -10,6 +10,8 @@ import {
   Trash2,
   Unlink,
 } from 'lucide-react';
+import { RunwayChart } from '../components/accounts/RunwayChart';
+import { getRunway } from '../domain/ahead';
 import { CardDaysModal } from '../components/accounts/CardDaysModal';
 import { EditAccountModal } from '../components/accounts/EditAccountModal';
 import { getPlaceColors, MoneyBar } from '../components/accounts/MoneyBar';
@@ -105,7 +107,8 @@ export function AccountsPage() {
 
   const summary = useMemo(() => getAccountBalancesSummary(state, selectedMonth, today), [state, selectedMonth, today]);
   const groups = useMemo(() => getCreditCardInvoices(state, selectedMonth, today), [state, selectedMonth, today]);
-  const story = useMemo(() => getAccountsStory(state, today), [state, today]);
+  const runway = useMemo(() => getRunway(state, today), [state, today]);
+  const story = useMemo(() => getAccountsStory(state, today, runway), [state, today, runway]);
   const nameOf = useCallback(
     (account: FinancialAccount) => getAccountName(state.accounts, account),
     [state.accounts]
@@ -137,6 +140,7 @@ export function AccountsPage() {
   }, [groups]);
 
   const figures: Partial<Record<string, StoryFigure>> = {
+    available: { color: 'var(--text-primary)', tip: <TipContent masked={masked} title="Nas contas hoje" rows={places.filter((p) => p.kind === 'account').map((p) => ({ label: p.label, amount: p.amount }))} /> },
     reserves: {
       color: 'var(--semantic-save)',
       tip: (
@@ -224,7 +228,7 @@ export function AccountsPage() {
         onPointerEnter={(e) => e.pointerType !== 'touch' && !isEmpty(account) && setFocus(account.id)}
         onPointerLeave={() => setFocus(null)}
         className={cn(
-          'grid grid-cols-[32px_minmax(0,1fr)_auto_36px] items-center gap-x-3 py-3 transition-[background-color,opacity] duration-150 hover:bg-[var(--bg-subtle)] sm:grid-cols-[32px_minmax(0,1fr)_minmax(0,220px)_150px_36px]',
+          'grid grid-cols-[32px_minmax(0,1fr)_auto_36px] items-center gap-x-3 py-[7px] transition-[background-color,opacity] duration-150 hover:bg-[var(--bg-subtle)] sm:grid-cols-[32px_minmax(0,1fr)_minmax(0,220px)_150px_36px]',
           focus !== null && focus !== account.id && 'opacity-45'
         )}
       >
@@ -284,7 +288,7 @@ export function AccountsPage() {
       <li
         key={card.id}
         data-testid={`account-card-${card.id}`} data-ref="CON-06.a"
-        className="grid grid-cols-[32px_minmax(0,1fr)_auto_36px] items-center gap-x-3 gap-y-3 py-3 transition-colors hover:bg-[var(--bg-subtle)] sm:grid-cols-[32px_minmax(0,1fr)_minmax(0,220px)_150px_36px]"
+        className="grid grid-cols-[32px_minmax(0,1fr)_auto_36px] items-center gap-x-3 gap-y-3 py-[7px] transition-colors hover:bg-[var(--bg-subtle)] sm:grid-cols-[32px_minmax(0,1fr)_minmax(0,220px)_150px_36px]"
       >
         <Mark account={card} />
         <div className="min-w-0">
@@ -365,7 +369,7 @@ export function AccountsPage() {
   const renderConnection = (conn: PluggyItemConnection) => {
     const broken = conn.status === 'LOGIN_ERROR';
     return (
-      <li key={conn.id} data-testid={`pluggy-connection-${conn.id}`} data-ref="CON-07.a" className="flex min-h-12 items-center gap-3 py-1.5 text-sm">
+      <li key={conn.id} data-testid={`pluggy-connection-${conn.id}`} data-ref="CON-07.a" className="flex min-h-10 items-center gap-3 py-1.5 text-sm">
         <span className="min-w-0 flex-1 truncate">{conn.institutionName}</span>
         <span className={cn('text-right text-xs', broken ? 'text-[var(--semantic-warning)]' : 'text-[var(--text-tertiary)]')}>
           {conn.status === 'UPDATING'
@@ -398,7 +402,7 @@ export function AccountsPage() {
   };
 
   return (
-    <div className="space-y-11">
+    <div className="space-y-7">
       <PageHeader
         title="Contas"
         code="CON"
@@ -421,6 +425,8 @@ export function AccountsPage() {
           </Button>
         }
       />
+
+      {runway && runway.events.length > 0 && runway.start > 0 && <RunwayChart runway={runway} today={today} />}
 
       {places.length > 0 && (
         <MoneyBar
@@ -467,7 +473,7 @@ export function AccountsPage() {
                   aria-expanded={emptyOpen}
                   data-ref="CON-05.b"
                   onClick={() => setEmptyOpen((prev) => !prev)}
-                  className="flex min-h-12 w-full items-center gap-2 text-left text-sm text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                  className="flex min-h-10 w-full items-center gap-2 text-left text-sm text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
                 >
                   <ChevronDown className={cn('h-4 w-4 transition-transform', emptyOpen && 'rotate-180')} />
                   <span className="truncate">
